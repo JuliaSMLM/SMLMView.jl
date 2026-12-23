@@ -9,6 +9,11 @@ left the tracks through time, a 3D box of x, y and frame with the raw movie as a
 cloud, and on the right the camera image of one frame with a ring around every position found
 in it. It is the viewer behind RJTrack and SoftLinkTrack results.
 
+![The track viewer on a simulated movie, following one track that lies on three molecules in turn](assets/trackview.png)
+
+*A simulated movie. The track being followed is yellow in both views; the line under the slider
+says that it changes from one true molecule to another twice.*
+
 ## Reading the window
 
 - **The two views** have the same orientation: x to the right, y up in the image and away from
