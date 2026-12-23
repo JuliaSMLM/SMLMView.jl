@@ -1,5 +1,5 @@
-# Colors of the viewer, the found/true match of whole tracks, and the plain-language
-# texts that state it.
+# Colors of the viewer, the names of the track sets, the pairs of whole tracks between them,
+# and the plain-language texts that state it.
 
 const BACKGROUND = RGBf(0.035, 0.038, 0.045)
 const TEXT_COLOR = RGBf(0.90, 0.92, 0.95)
@@ -17,27 +17,52 @@ const FADE_3D = 0.28f0
 const FADE_2D = 0.6f0
 # Frames of path drawn behind each ring in the image.
 const TRAIL_FRAMES = 15
-# Opacity factor of the raw voxels for each choice of the haze control.
-const HAZE_FACTORS = Dict(:off => 0.0f0, :faint => 0.4f0, :strong => 1.0f0)
+# Opacity factor of the raw voxels for each choice of the camera data control: `:full` draws
+# the opacities the scene gives, and is the opening setting.
+const HAZE_FACTORS = Dict(:off => 0.0f0, :faint => 0.4f0, :full => 1.0f0)
 
 _with_alpha(color, alpha) = RGBAf(color.r, color.g, color.b, alpha)
 
-# A track color that stays visible on black: the hue at full brightness, mixed with white
-# until its luminance is at least 0.5.
-function _bright(color)
-    top = max(color.r, color.g, color.b)
-    top <= 0 && return RGBf(0.75, 0.75, 0.75)
-    r, g, b = color.r / top, color.g / top, color.b / top
-    luminance = 0.299f0 * r + 0.587f0 * g + 0.114f0 * b
-    white = luminance >= 0.5f0 ? 0.0f0 : (0.5f0 - luminance) / (1 - luminance)
-    RGBf(r + white * (1 - r), g + white * (1 - g), b + white * (1 - b))
+# The scene's track colors, lifted a little, for the black background. Only one that would
+# still be too dark to see there is mixed with white, up to a luminance of 0.35.
+function _own_track_colors(track_scene)
+    map(eachrow(track_scene["track_colors"])) do row
+        color = 0.18f0 .+ 0.82f0 .* row
+        luminance = 0.299f0 * color[1] + 0.587f0 * color[2] + 0.114f0 * color[3]
+        white = max(0.0f0, (0.35f0 - luminance) / (1 - luminance))
+        RGBf((color .+ white .* (1 .- color))...)
+    end
 end
 
-function _own_track_colors(track_scene)
-    colors = track_scene["track_colors"]
-    RGBf[_bright(RGBf(colors[index, 1], colors[index, 2], colors[index, 3]))
-         for index in axes(colors, 1)]
+# What the sets are called on the screen. "Found" and "true" are used only when the scene
+# gives a truth: `trajectory_color_matches`, which pairs found tracks with truth ids. Any
+# other second set, such as the result of another tracker, goes by its own name, and
+# nothing is called missed or false. `short` fits a button.
+struct SetNames
+    has_truth::Bool
+    full::Dict{Symbol,String}
+    short::Dict{Symbol,String}
 end
+
+function SetNames(scene, track_sets)
+    has_truth = haskey(scene, "trajectory_color_matches")
+    unnamed = Dict(:found => "first set", :ground_truth => "second set")
+    full = Dict(set => get(data, "display_name", unnamed[set]) for (set, data) in track_sets)
+    short = Dict(set => _shortened(name) for (set, name) in full)
+    allunique(values(short)) || (short = Dict(set => unnamed[set] for set in keys(full)))
+    SetNames(has_truth, full, short)
+end
+
+_shortened(text; most=20) =
+    length(text) <= most ? text : rstrip(first(text, most - 1)) * "…"
+
+const TRUTH_WORDS = Dict(:found => "found", :ground_truth => "true")
+
+# "found track T2", or "track T2 of Tracker A"
+_track_text(names, set, label) = names.has_truth ? "$(TRUTH_WORDS[set]) track $label" :
+    "track $label of $(names.full[set])"
+_no_track_text(names, set) = names.has_truth ? "no $(TRUTH_WORDS[set]) track" :
+    "no track of $(names.full[set])"
 
 # The match of whole tracks between the two sets: for each set, the index of each track's
 # partner in the other set (0 for none), or nothing when the scene does not say. Read from
@@ -87,10 +112,6 @@ end
 _plural(count, word) = "$count $word" * (count == 1 ? "" : "s")
 _short(value) = isinteger(value) && abs(value) < 1e9 ? string(Int(value)) :
     string(round(value; sigdigits=3))
-
-# How near a found position must be to a true one to lie on that molecule.
-_match_gate(scene) =
-    Float32(get(scene, "trajectory_color_match_gate", 2 * scene["pixel_size"]))
 
 # The true track under each position of the found tracks: for each found track, one entry
 # per position, in frame order: the frame index, and the index of the nearest true track that
@@ -143,19 +164,27 @@ end
 # The pairing is of whole tracks, so a track broken in two, or one that switches from
 # one molecule to another, can stay unpaired; the line says how many of the unpaired tracks
 # lie on true molecules (in at least half of their positions) all the same.
-function _summary_text(track_sets, n_frames, partners, gate, under)
+function _summary_text(scene, track_sets, names, n_frames, partners, under)
     found = track_sets[:found]
     n_found = length(found["track_x"])
-    name = haskey(found, "display_name") ? "  (found by: $(found["display_name"]))" : ""
     haskey(track_sets, :ground_truth) ||
-        return "$(_plural(n_found, "track")) found in $(_plural(n_frames, "frame"))$name"
-    n_truth = length(track_sets[:ground_truth]["track_x"])
-    isnothing(partners) &&
-        return "$(_plural(n_found, "track")) found, $(_plural(n_truth, "true track"))$name"
+        return "$(_plural(n_found, "track")) found in $(_plural(n_frames, "frame"))" *
+            (haskey(found, "display_name") ? "  (found by: $(names.full[:found]))" : "")
+    n_other = length(track_sets[:ground_truth]["track_x"])
+    # Only the scene knows how near its pairs had to be.
+    within = haskey(scene, "trajectory_color_match_gate") ?
+        " (within $(_short(scene["trajectory_color_match_gate"])) μm)" : ""
+    if !names.has_truth
+        text = "Two sets of tracks.  $(names.full[:found]): $(_plural(n_found, "track")).  " *
+            "$(names.full[:ground_truth]): $(_plural(n_other, "track"))."
+        isnothing(partners) || (text *= "  $(_plural(count(!=(0), partners[:found]), "pair")) " *
+            "of matching tracks between them$within.")
+        return text
+    end
     unpaired = findall(==(0), partners[:found])
     text = "The tracker found $(_plural(n_found, "track")); there are " *
-        "$(_plural(n_truth, "true track")).  $(n_found - length(unpaired)) of them pair " *
-        "up (within $(_short(gate)) μm)."
+        "$(_plural(n_other, "true track")).  $(n_found - length(unpaired)) of them pair " *
+        "up$within."
     if !isempty(unpaired)
         n_on = count(unpaired) do track
             !isempty(under[track]) && 2_on_molecule(under[track]) >= length(under[track])
@@ -163,7 +192,9 @@ function _summary_text(track_sets, n_frames, partners, gate, under)
         text *= "  Of the tracker's other $(length(unpaired)), $n_on follow true " *
             "molecules (pieces or switches), $(length(unpaired) - n_on) follow none."
     end
-    text * name
+    named = ["$(TRUTH_WORDS[set]): $(names.full[set])" for set in (:found, :ground_truth)
+             if haskey(track_sets[set], "display_name")]
+    isempty(named) ? text : "$text  ($(join(named, "; ")))"
 end
 
 # What the gray means, in the units of the scene.

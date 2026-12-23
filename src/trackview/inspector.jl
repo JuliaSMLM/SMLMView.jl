@@ -12,26 +12,27 @@ function _add_frame_inspector!(
     pixel_size = scene["pixel_size"]
     x_extent, y_extent = state.extent
     has_ground_truth = haskey(frame_track_sets, :ground_truth)
-    gate = _match_gate(scene)
+    names = state.names
     initial_frame = state.frame[]
     selected_frame, selected_track = state.frame, state.selected_track
     inside((x, y)) = 0 <= x <= x_extent && 0 <= y <= y_extent
 
-    # The frame's true molecules without a found position, and the counts for its title.
+    # The frame's true molecules without a found position, and its counts in words.
     function compare_frame(frame)
         found = frame_track_sets[:found].frame_label_positions[frame]
-        has_ground_truth || return (; missed=Point2f[], n_true=0,
-            n_found=count(inside, found), n_extra=0)
-        truth = frame_track_sets[:ground_truth].frame_label_positions[frame]
-        answered, used = _answered(truth, found, gate)
-        (;
-            missed=Point2f[point for (point, has_answer) in zip(truth, answered)
-                           if inside(point) && !has_answer],
-            n_true=count(inside, truth),
-            n_found=count(inside, found),
-            n_extra=count(((point, is_used),) -> inside(point) && !is_used,
-                zip(found, used)),
-        )
+        n_found = count(inside, found)
+        has_ground_truth || return (; missed=Point2f[], counts="In this frame: $n_found found")
+        other = frame_track_sets[:ground_truth].frame_label_positions[frame]
+        n_other = count(inside, other)
+        names.has_truth || return (; missed=Point2f[], counts="In this frame: " *
+            "$n_found of $(names.short[:found]), $n_other of $(names.short[:ground_truth])")
+        answered, used = _answered(
+            other, found, Float32(scene["trajectory_color_match_gate"]))
+        missed = Point2f[point for (point, has_answer) in zip(other, answered)
+                         if inside(point) && !has_answer]
+        n_extra = count(((point, is_used),) -> inside(point) && !is_used, zip(found, used))
+        (; missed, counts="In this frame: $(_plural(n_other, "true molecule")), " *
+            "$(n_other - length(missed)) found, $(length(missed)) missed (×), $n_extra false")
     end
     # Everything drawn over the image, computed once per change.
     ring_capacity = maximum(
@@ -40,7 +41,7 @@ function _add_frame_inspector!(
     trail_capacity = maximum(
         data -> _trail_capacity(data.trail_segments, n_frames),
         values(frame_track_sets); init=0)
-    missed_capacity = has_ground_truth ?
+    missed_capacity = names.has_truth ?
         maximum(length, frame_track_sets[:ground_truth].frame_label_positions; init=0) : 0
     hidden = Point2f(-1.0f6, -1.0f6)
     marks = Makie.lift(selected_frame, state.track_colors_2d) do frame, colors
@@ -50,8 +51,9 @@ function _add_frame_inspector!(
         rings = data.frame_label_positions[frame]
         trail = Point2f[]
         trail_colors = RGBAf[]
-        for segment in data.trail_segments
-            segment.to <= frame && segment.from >= frame - TRAIL_FRAMES || continue
+        recent = @view data.trail_ending[max(1, frame - TRAIL_FRAMES):frame]
+        for segment in Iterators.flatten(recent)
+            segment.from >= frame - TRAIL_FRAMES || continue
             color = colors[segment.track]
             chosen = segment.track == selected_track[]
             push!(trail, segment.first, segment.last)
@@ -83,11 +85,7 @@ function _add_frame_inspector!(
             "Camera image, frame $frame of $n_frames" :
             "Camera image, frame $number ($frame of $n_frames)"
     end
-    frame_counts = Makie.lift(comparison) do (; missed, n_true, n_found, n_extra)
-        has_ground_truth || return "In this frame: $n_found found"
-        "In this frame: $(_plural(n_true, "true molecule")), $(n_true - length(missed)) " *
-            "found, $(length(missed)) missed (×), $n_extra false"
-    end
+    frame_counts = Makie.lift(values -> values.counts, comparison)
     frame_axis = Axis(
         views[1, 2];
         title=frame_title,
@@ -123,7 +121,7 @@ function _add_frame_inspector!(
     ring_plot = ring_capacity == 0 ? nothing : scatter!(
         frame_axis, padded(:rings, ring_capacity, hidden);
         ring_style..., markersize=4.4 * pixel_size,
-        strokecolor=padded(:ring_colors, ring_capacity, CLEAR), strokewidth=1.8)
+        strokecolor=padded(:ring_colors, ring_capacity, CLEAR), strokewidth=2.4)
     missed_plot = missed_capacity == 0 ? nothing : scatter!(
         frame_axis, Makie.lift(points -> _padded(points, missed_capacity, hidden), missed);
         color=MISSED_COLOR, marker=:xcross, markersize=16,
@@ -157,9 +155,17 @@ function _add_frame_inspector!(
             fontsize=13, offset=(9, 9), align=(:left, :bottom),
             strokecolor=RGBf(0, 0, 0), strokewidth=2, visible=state.names_visible)
     end
+    # The name stands above and right of the ring, or on the other side near an edge.
+    label_side = Makie.lift(marks, state.roi_bounds) do values, (x1, x2, y1, y2)
+        isempty(values.chosen) && return (1, 1)
+        x, y = values.chosen[1]
+        (x > x2 - 0.2f0 * (x2 - x1) ? -1 : 1, y > y2 - 0.1f0 * (y2 - y1) ? -1 : 1)
+    end
     chosen_label_plot = text!(frame_axis, padded(:chosen, 1, hidden);
         text=Makie.lift(values -> [values.chosen_label], marks), color=SELECTED_COLOR,
-        fontsize=17, font=:bold, offset=(15, 13), align=(:left, :bottom),
+        fontsize=17, font=:bold, offset=Makie.lift(((h, v),) -> (15h, 13v), label_side),
+        align=Makie.lift(((h, v),) -> (h > 0 ? :left : :right, v > 0 ? :bottom : :top),
+            label_side),
         strokecolor=RGBf(0, 0, 0), strokewidth=2,
         visible=Makie.lift(!, state.names_visible))
 
@@ -171,12 +177,21 @@ function _add_frame_inspector!(
         state.roi_bounds[] == bounds || (state.roi_bounds[] = bounds)
         bounds
     end
-    Makie.on(state.clip_box; update=true) do bounds
-        limits!(ax, bounds...)
-        aspect = _box_aspect(bounds[1:4])
-        ax.aspect[] == aspect || (ax.aspect[] = aspect)
+    wanted_box() = (state.roi_bounds[]..., state.window[][1] - 0.5f0, state.window[][2] + 0.5f0)
+    last_box = Ref(wanted_box())
+    function update_box!()
+        box = wanted_box()
+        _move_box!(ax, last_box[], box)
+        last_box[] = box
         nothing
     end
+    Makie.on(state.roi_bounds) do bounds
+        update_box!()
+        ax.aspect[] = _box_aspect(bounds)
+        nothing
+    end
+    Makie.on(_ -> update_box!(), state.window)
+    limits!(ax, last_box[]...)
     Makie.on(frame_axis.finallimits) do limits
         apply_visible_roi!(limits)
         nothing
@@ -198,16 +213,17 @@ function _add_frame_inspector!(
     end
 
     # The image plane's outline, and a dot where each track crosses it.
-    outline = Makie.lift(selected_frame, state.roi_bounds) do frame, (x1, x2, y1, y2)
+    outline = Makie.lift(selected_frame, state.box) do frame, (x1, x2, y1, y2, z1, z2)
         z = Float32(frame)
+        z1 <= z <= z2 || return fill(HIDDEN_POINT, 8)
         Point3f[(x1, y1, z), (x2, y1, z), (x2, y1, z), (x2, y2, z),
                 (x2, y2, z), (x1, y2, z), (x1, y2, z), (x1, y1, z)]
     end
     linesegments!(ax, outline; color=PLANE_COLOR, linewidth=1.6, overdraw=true,
         clip_planes=Plane3f[], visible=state.plane_visible)
-    crossing_points = Makie.lift(marks, state.clip_box) do values, bounds
+    crossing_points = Makie.lift(marks, state.box) do values, box
         points = Point3f[(x, y, selected_frame[]) for (x, y) in values.rings]
-        _padded(_clipped_points(points, bounds), ring_capacity, HIDDEN_POINT)
+        _padded(_clipped_points(points, box), ring_capacity, HIDDEN_POINT)
     end
     crossing_style = (; transparency=true, overdraw=true, clip_planes=Plane3f[],
         visible=state.plane_visible)
@@ -215,9 +231,9 @@ function _add_frame_inspector!(
         scatter!(ax, crossing_points; color=padded(:ring_colors, ring_capacity, CLEAR),
             markersize=6, crossing_style...)
     end
-    chosen_3d = Makie.lift(marks, state.clip_box) do values, bounds
+    chosen_3d = Makie.lift(marks, state.box) do values, box
         points = Point3f[(x, y, selected_frame[]) for (x, y) in values.chosen]
-        _padded(_clipped_points(points, bounds), 1, HIDDEN_POINT)
+        _padded(_clipped_points(points, box), 1, HIDDEN_POINT)
     end
     scatter!(ax, chosen_3d; color=CLEAR, marker=Makie.Circle, markersize=22,
         strokecolor=SELECTED_COLOR, strokewidth=3.5, crossing_style...)
@@ -295,7 +311,8 @@ function _add_frame_inspector!(
     end
 
     selected_track_text = Makie.lift(
-        selected_track, state.source, state.window, selected_frame, state.notice,
+        selected_track, state.source, state.shown_frames, selected_frame, state.notice;
+        ignore_equal_values=true,                        # a new text lays the window out again
     ) do track, source, _, _, notice
         isempty(notice) || return notice
         data = frame_track_sets[source]
@@ -351,9 +368,9 @@ function _add_frame_inspector!(
         selected_track[] == 0 || (selected_track[] = 0)
         state.names_visible[] && (state.names_visible[] = false)
         state.source[] === :found || (state.source[] = :found)
-        mode = isnothing(state.partners) ? :track : :match
-        state.color_mode[] === mode || (state.color_mode[] = mode)
+        state.color_mode[] === :track || (state.color_mode[] = :track)
         set_roi!((0.0f0, x_extent, 0.0f0, y_extent))
+        limits!(ax, last_box[]...)                       # drops a zoom or pan made in 3D
         nothing
     end
 
@@ -394,28 +411,46 @@ function _frame_image(scene, frame)
     reverse(permutedims(rows, (2, 1)); dims=2) .^ 0.55f0
 end
 
-# Texture coordinates of the plane's corners (0, 0), (1, 0), (1, 1), (0, 1). WGLMakie runs the
-# first along the image's second index (y) and the second backward along its first (x);
-# checked in a browser with an image that has no symmetry.
-const PLANE_UV = ((0, 1), (0, 0), (1, 0), (1, 1))
-
-# The camera image as a plane in the 3D view, at the height of its frame. The height is in
-# the data and not a translation, which WGLMakie would use as the drawing order.
+# The camera image as a plane in the 3D view, at the height of its frame: one flat square per
+# pixel, at the pixel's place in `raw_xyz`. Every Makie backend draws it alike; a textured
+# mesh is blank in CairoMakie. The height is in the data and not a translation, which WGLMakie
+# would use as the drawing order.
 function _add_image_plane!(ax, scene, state)
-    x_extent, y_extent = state.extent
-    image = Makie.lift(state.frame) do frame
-        [RGBAf(value, value, value, 0.30f0 + 0.50f0 * value)
-         for value in _frame_image(scene, frame)]
+    n_pixels = scene["nx"] * scene["ny"]
+    pixel_size = scene["pixel_size"]
+    pixels(frame) = (frame - 1) * n_pixels .+ (1:n_pixels)
+    points = Makie.lift(state.frame) do frame
+        xyz = @view scene["raw_xyz"][pixels(frame), :]
+        [Point3f(xyz[index, 1], xyz[index, 2], frame) for index in axes(xyz, 1)]
     end
-    corners = ((0, 0), (1, 0), (1, 1), (0, 1))
-    faces = [Makie.GLTriangleFace(1, 2, 3), Makie.GLTriangleFace(1, 3, 4)]
-    uv = [Vec2f(u, v) for (u, v) in PLANE_UV]
-    plane = Makie.lift(state.frame) do frame
-        points = [Point3f(u * x_extent, v * y_extent, frame) for (u, v) in corners]
-        Makie.GeometryBasics.Mesh(points, faces; uv)
+    colors = Makie.lift(state.frame) do frame
+        map(@view scene["raw_scaled_intensity"][pixels(frame)]) do intensity
+            gray = intensity^0.55f0
+            RGBAf(gray, gray, gray, 0.30f0 + 0.50f0 * gray)
+        end
     end
-    mesh!(ax, plane; color=image, shading=NoShading, interpolate=false, transparency=true,
-        visible=state.plane_visible)
+    corners = Point3f[(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)]
+    square = Makie.GeometryBasics.Mesh(corners,
+        [Makie.GLTriangleFace(1, 2, 3), Makie.GLTriangleFace(1, 3, 4)])
+    meshscatter!(ax, points; marker=square, markersize=Vec3f(pixel_size, pixel_size, 1),
+        color=colors, shading=NoShading, transparency=true, visible=state.plane_visible)
+end
+
+# Moves the 3D box from `before` to `after` (x, x, y, y, z, z). An axis whose two bounds are
+# unchanged keeps the zoom or pan made in the 3D view, and one that slid by some distance
+# without a change of length (the frames, during play) takes it along.
+function _move_box!(ax, before, after)
+    shown = _box_bounds(ax.targetlimits[])
+    sides = map(1:3) do axis
+        old, new, now = ((box[2axis - 1], box[2axis]) for box in (before, after, shown))
+        new[2] - new[1] ≈ old[2] - old[1] ? now .+ (new[1] - old[1]) : new
+    end
+    # What a display, and ctrl + click in the 3D view, resets to; Makie's `xlims!` stores it
+    # in the same way.
+    ax.limits.val = ((after[1], after[2]), (after[3], after[4]), (after[5], after[6]))
+    lower = Vec3f(first.(sides)...)
+    ax.targetlimits[] = Makie.Rect3f(lower, Vec3f(last.(sides)...) - lower)
+    nothing
 end
 
 # Which true positions have a found position within `gate`, and which found positions are
@@ -436,8 +471,10 @@ function _selected_text(state, frame_track_sets, under, track, source_frames)
     source = state.source[]
     data = frame_track_sets[source]
     frames = data.track_frames[track]
-    text = "Following $(source === :found ? "found" : "true") track " *
-        "$(data.track_labels[track]) (yellow): "
+    names = state.names
+    text = "Following in yellow: $(_track_text(names, source, data.track_labels[track])), " *
+        "$(get(data.track_scene, "track_id_description", "trajectory id")) " *
+        "$(data.track_ids[track]), "
     text *= if isempty(frames)
         "no position in this movie"
     elseif length(frames) == 1
@@ -445,7 +482,7 @@ function _selected_text(state, frame_track_sets, under, track, source_frames)
     else
         "frames $(source_frames[frames[1]]) to $(source_frames[frames[end]])"
     end
-    lower, upper = state.window[]
+    lower, upper = state.shown_frames[]
     if !isempty(frames) && (frames[1] < lower || frames[end] > upper)
         text *= " (3D shows $(source_frames[lower]) to $(source_frames[upper]))"
     end
@@ -453,10 +490,13 @@ function _selected_text(state, frame_track_sets, under, track, source_frames)
     if !isnothing(state.partners)
         other_source = source === :found ? :ground_truth : :found
         partner = state.partners[source][track]
-        other = source === :found ? "true" : "found"
-        text *= partner == 0 ? ".  Paired with no $other track" :
-            ".  Paired with $other track " *
-            frame_track_sets[other_source].track_labels[partner]
+        other = frame_track_sets[other_source]
+        text *= ".  Paired with " * if partner == 0
+            _no_track_text(names, other_source)
+        else
+            label, id = other.track_labels[partner], other.track_ids[partner]
+            _track_text(names, other_source, label) * (endswith(label, "$id") ? "" : " (id $id)")
+        end
     end
     if source === :found && !isnothing(under)
         text *= ".  " *

@@ -131,12 +131,10 @@ function _frame_track_data(track_scene, n_frames, sub_steps)
     length(track_ids) == n_tracks ||
         throw(ArgumentError("track IDs must align with serialized trajectories"))
     frame_points = [Point2f[] for _ in 1:n_frames]
-    frame_points_3d = [Point3f[] for _ in 1:n_frames]
     frame_point_track_indices = [Int[] for _ in 1:n_frames]
     frame_label_positions = [Point2f[] for _ in 1:n_frames]
     frame_label_texts = [String[] for _ in 1:n_frames]
     frame_label_tracks = [Int[] for _ in 1:n_frames]
-    frame_dimer_points = [Point2f[] for _ in 1:n_frames]
     frame_dimer_label_positions = [Point2f[] for _ in 1:n_frames]
     frame_dimer_label_texts = [String[] for _ in 1:n_frames]
     label_prefix = String(get(track_scene, "track_label_prefix", "T"))
@@ -158,9 +156,6 @@ function _frame_track_data(track_scene, n_frames, sub_steps)
                 track_scene["track_y"][track_index][point_index],
             )
             push!(frame_points[frame_index], point)
-            push!(frame_points_3d[frame_index], Point3f(
-                point[1], point[2], track_scene["track_z"][track_index][point_index],
-            ))
             push!(frame_point_track_indices[frame_index], track_index)
             push!(get!(track_points_by_frame, frame_index, Point2f[]), point)
         end
@@ -186,7 +181,6 @@ function _frame_track_data(track_scene, n_frames, sub_steps)
                 dimers.xs[episode_index][point_index],
                 dimers.ys[episode_index][point_index],
             )
-            push!(frame_dimer_points[frame_index], point)
             push!(get!(episode_points, frame_index, Point2f[]), point)
         end
         for (frame_index, points) in episode_points
@@ -200,9 +194,11 @@ function _frame_track_data(track_scene, n_frames, sub_steps)
     end
 
     # The path in the image: one segment per pair of successive points of a track, with the
-    # frame indices of its two ends.
+    # frame indices of its two ends. `trail_ending` lists them by the frame they end in, so
+    # that a frame looks only at the segments near it.
     trail_segments = @NamedTuple{first::Point2f, last::Point2f, from::Int, to::Int,
         track::Int}[]
+    trail_ending = [eltype(trail_segments)[] for _ in 1:n_frames]
     track_frames = Vector{Vector{Int}}(undef, n_tracks)
     for track_index in 1:n_tracks
         xs, ys = track_scene["track_x"][track_index], track_scene["track_y"][track_index]
@@ -210,10 +206,11 @@ function _frame_track_data(track_scene, n_frames, sub_steps)
                      for fine_frame in track_scene["track_fine_frames"][track_index]]
         track_frames[track_index] = sort(unique(filter(in(1:n_frames), frames)))
         for index in 2:length(xs)
-            push!(trail_segments, (;
-                first=Point2f(xs[index - 1], ys[index - 1]),
-                last=Point2f(xs[index], ys[index]),
-                from=frames[index - 1], to=frames[index], track=track_index))
+            from, to = minmax(frames[index - 1], frames[index])
+            segment = (; first=Point2f(xs[index - 1], ys[index - 1]),
+                last=Point2f(xs[index], ys[index]), from, to, track=track_index)
+            push!(trail_segments, segment)
+            to <= n_frames && push!(trail_ending[max(to, 1)], segment)
         end
     end
 
@@ -223,15 +220,14 @@ function _frame_track_data(track_scene, n_frames, sub_steps)
         track_ids,
         track_labels,
         frame_points,
-        frame_points_3d,
         frame_point_track_indices,
         frame_label_positions,
         frame_label_texts,
         frame_label_tracks,
-        frame_dimer_points,
         frame_dimer_label_positions,
         frame_dimer_label_texts,
         trail_segments,
+        trail_ending,
         track_frames,
     )
 end

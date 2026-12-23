@@ -17,7 +17,7 @@ function _control_self_test!(ax, scene, controls, router, options)
             router.control_at(_box_center(target.box)) === target
         end
         isnothing(inspector) || _check_inspector!(checks, ax, controls, router)
-        isnothing(link_layer) || _check_links!(checks, scene, controls, options)
+        isnothing(link_layer) || _check_links!(checks, ax, controls, options)
         haskey(scene, "trajectory_color_matches") && _check_match_colors!(checks, controls)
     catch error
         push!(failures, sprint(showerror, error))
@@ -48,13 +48,16 @@ function _operate!(targets, name, observable)
     false
 end
 
-function _drawn_tracks_match(controls)
-    (; state, track_layer, track_render_sets) = controls
+# The lines drawn are those of the displayed set, cut by the planes of the 3D box.
+function _drawn_tracks_match(ax, controls)
+    (; state, track_layer, track_render_sets, trajectory_plots) = controls
     points = track_render_sets[state.source[]].continuous_points
     track_layer.continuous_points[] == _padded(
-        _line_segments(points, state.clip_box[]), track_layer.continuous_capacity,
-        HIDDEN_POINT)
+        _line_segments(points), track_layer.continuous_capacity, HIDDEN_POINT) &&
+        all(plot -> _cut_by_box(ax, plot), trajectory_plots)
 end
+
+_cut_by_box(ax, plot) = plot.clip_planes[] == ax.scene.theme.clip_planes[]
 
 function _check_inspector!(checks, ax, controls, router)
     (; inspector, state, targets) = controls
@@ -70,9 +73,9 @@ function _check_inspector!(checks, ax, controls, router)
     if state.windowed
         lower, upper = state.window[]
         checks[:frame_window] = lower <= state.frame[] <= upper &&
-            _drawn_tracks_match(controls) &&
+            state.shown_frames[] == (lower, upper) && _drawn_tracks_match(ax, controls) &&
             _operate!(targets, :frame_window, state.near) &&
-            state.window[] == (1, n_frames) && _drawn_tracks_match(controls)
+            state.shown_frames[] == (1, n_frames) && _drawn_tracks_match(ax, controls)
     end
     if inspector.has_ground_truth
         checks[:trajectory_source_toggle] =
@@ -81,7 +84,7 @@ function _check_inspector!(checks, ax, controls, router)
         truth = inspector.frame_track_sets[:ground_truth]
         checks[:trajectory_source_2d_sync] =
             inspector.marks[].rings == truth.frame_label_positions[state.frame[]]
-        checks[:trajectory_source_3d_sync] = _drawn_tracks_match(controls)
+        checks[:trajectory_source_3d_sync] = _drawn_tracks_match(ax, controls)
     end
     isnothing(state.partners) || (checks[:color_mode_toggle] =
         _operate!(targets, :color_mode, state.color_mode))
@@ -123,23 +126,21 @@ function _check_inspector!(checks, ax, controls, router)
     checks[:roi_changes] = visible != (0.0f0, x_extent, 0.0f0, y_extent)
     checks[:roi_3d_sync] = !isnothing(axis_bounds) && all(
         isapprox.(visible, axis_bounds; atol=2.0f0 * eps(Float32))) &&
-        _drawn_tracks_match(controls)
+        _drawn_tracks_match(ax, controls)
     expected = Point3f[(x, y, state.frame[]) for (x, y) in inspector.marks[].rings]
     checks[:frame_dots_3d_sync] =
         first(inspector.crossing_points[], length(expected)) ==
-        _clipped_points(expected, state.clip_box[])
+        _clipped_points(expected, state.box[])
     nothing
 end
 
-function _check_links!(checks, scene, controls, options)
+function _check_links!(checks, ax, controls, options)
     (; inspector, state, targets, link_layer) = controls
-    (; plot, points, n_links, weights, count_inside) = link_layer
+    (; plot, n_links, weights) = link_layer
     state.links_visible[] = true
     state.source[] === :found || (state.source[] = :found)
-    drawn() = [points[][2link - 1] != HIDDEN_POINT || points[][2link] != HIDDEN_POINT
-               for link in 1:n_links]
-    checks[:links_count_in_bounds] =
-        count(drawn()) == count_inside(state.clip_box[]) && plot.visible[]
+    checks[:links_drawn] = plot.visible[] && length(plot[1][]) == 2n_links &&
+        (isnothing(inspector) || _cut_by_box(ax, plot))
     colors = plot.color[]
     checks[:links_alpha] = length(colors) == 2n_links && all(1:n_links) do link
         expected = _link_alpha(options.link_alpha, weights[link])
@@ -148,16 +149,14 @@ function _check_links!(checks, scene, controls, options)
     end
     checks[:links_width] = _links_width_ok(options.link_width, plot.linewidth[], weights)
     toggled_off = _operate!(targets, :links, state.links_visible) &&
-        !plot.visible[] && !any(drawn())
-    toggled_on = _operate!(targets, :links, state.links_visible) && plot.visible[] &&
-        count(drawn()) == count_inside(state.clip_box[])
+        !plot.visible[]
+    toggled_on = _operate!(targets, :links, state.links_visible) && plot.visible[]
     checks[:links_toggle] = toggled_off && toggled_on
     if !isnothing(inspector) && inspector.has_ground_truth
         inspector.toggle_trajectory_source()
-        hidden = state.source[] === :ground_truth && !plot.visible[] && !any(drawn())
+        hidden = state.source[] === :ground_truth && !plot.visible[]
         inspector.toggle_trajectory_source()
-        checks[:links_found_source_only] = hidden && plot.visible[] &&
-            count(drawn()) == count_inside(state.clip_box[])
+        checks[:links_found_source_only] = hidden && plot.visible[]
     end
     nothing
 end

@@ -119,7 +119,7 @@ end
 """
     trackview(scene::AbstractDict; output=:auto, open=false, html=nothing,
               port=9384, link_alpha=identity, link_width=2.0,
-              size=(1640, 920), frame_inspector=true, frame_window=10,
+              size=(1640, 920), frame_inspector=true, frame_window=:auto,
               azimuth=-1.22, elevation=0.40) -> TrackView
 
 Build the interactive space-time view of a scene (a `Dict{String,Any}` in the
@@ -158,12 +158,15 @@ with `JLD2.load(path, "scene")`. A fresh figure is built on every call.
   for example `w -> 0.5 + 3w`. A negative or non-finite width, scalar or from the
   function, throws an `ArgumentError` (naming the weight for the function form).
 - `port`: first port tried by `:server`; an integer in 1:65535.
-- `size`: figure size in pixels.
+- `size`: figure size in pixels. With `:server` the figure takes the size of the browser
+  window instead, as soon as one opens it.
 - `frame_inspector`: add the camera image beside the 3D view, with the frame slider,
   play button, zoom and track following.
-- `frame_window`: the 3D view opens on this many frames either side of the current one,
-  with a control for the whole movie; `nothing` always shows the whole movie. A movie of
-  at most `2frame_window + 1` frames is always shown whole.
+- `frame_window`: a number opens the 3D view on that many frames either side of the current
+  one, with a control for the whole movie; `nothing` always shows the whole movie. The
+  default `:auto` is 10 for the live views (`:serve`, `:server`) and `nothing` for `:html`
+  and `:none`, whose picture nobody can switch to the other frames. A movie of at most
+  `2frame_window + 1` frames is always shown whole.
 - `azimuth`, `elevation`: initial 3D view angles. At the default, x grows to the right
   and y away from the viewer, as in the image.
 
@@ -189,7 +192,7 @@ function _trackview(
     link_width=2.0,
     size=(1640, 920),
     frame_inspector::Bool=true,
-    frame_window::Union{Nothing,Integer}=10,
+    frame_window::Union{Nothing,Integer,Symbol}=:auto,
     azimuth=-1.22,
     elevation=0.40,
 )
@@ -200,9 +203,11 @@ function _trackview(
     _check_link_width(link_width)
     1 <= port <= 65535 || throw(ArgumentError(
         "port must be in 1:65535, got $port"))
-    isnothing(frame_window) || frame_window >= 1 || throw(ArgumentError(
-        "frame_window must be at least 1 frame, or nothing, got $frame_window"))
+    isnothing(frame_window) || frame_window === :auto ||
+        (frame_window isa Integer && frame_window >= 1) || throw(ArgumentError(
+        "frame_window must be at least 1 frame, nothing or :auto, got $(repr(frame_window))"))
     output === :auto && (output = isnothing(repl) ? :html : :serve)
+    frame_window === :auto && (frame_window = output in (:serve, :server) ? 10 : nothing)
     output === :serve && isnothing(repl) && throw(ArgumentError(
         "output=:serve needs Main.ShipToolsRepl (a Ship of Tools REPL); " *
         "use :html or :server elsewhere"))

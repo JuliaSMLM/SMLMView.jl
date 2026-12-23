@@ -20,7 +20,7 @@ says that it changes from one true molecule to another twice.*
   the viewer in 3D. The outlined plane in the 3D view is the camera image of the frame shown on
   the right.
 - **A ring** in the image is a position of a track in this frame, drawn about the size of a spot
-  so that the spot stays visible. The thin line behind it is the track's path over the last 15
+  so that the spot stays visible; with several model steps per frame it is at their mean. The thin line behind it is the track's path over the last 15
   frames. A bright spot without a ring is one where nothing was found.
 - **The frame**: move with the slider, `Play`, the space bar or the arrow keys.
 - **Following one track**: click its ring in the image or its line in the 3D view. It turns
@@ -28,31 +28,41 @@ says that it changes from one true molecule to another twice.*
   track picked in 3D that is not in the current frame moves the frame to the nearest one it is
   in. Click an empty place in the image, or press `Esc`, to stop.
 - **Zoom** the image with the scroll wheel or by dragging a box; the 3D view is cropped to the
-  same region. Drag the 3D view to turn it.
+  same region. In 3D, drag to turn the box, scroll to zoom and drag with the right button to
+  move it; it stays as you left it when the frame changes.
 - **3D view controls**: only the frames near the current one, or all of them; the raw camera
-  data off, faint or strong; the image plane; the links the tracker considered and did not use;
-  `Top view`; `Reset all`, which restores everything, zoom and frame included.
+  data off, faint or full, which is the opacity the scene gives; the image plane; the links the
+  tracker considered and did not use; `Top view`; `Reset all`, which restores everything, zoom
+  and frame included.
+- **The track in the data**: the line for a followed track gives its id, the one in `track_ids`.
 - The key at the bottom lists the marks on the screen.
 
-### When the scene has the true tracks
+### Two sets of tracks
 
-With `ground_truth_tracks` in the scene the window also says how well the tracks were found.
+A scene can hold a second set, in `ground_truth_tracks`; `Show` switches both views between the
+two. What the window calls them depends on what the scene says about the second set.
 
-- **Pairs of whole tracks.** The scene pairs found tracks with true ones
-  (`trajectory_color_matches`, or else `matched_other_ids`). With `Color` set to `by match`, a
-  paired track is blue. A found track without a partner is orange, a true track without one is
-  magenta. The color belongs to the whole track, so it does not change from frame to frame.
+**The true tracks**, for example of a simulation: the scene pairs found tracks with true ones in
+`trajectory_color_matches`. Only then does the window speak of true, missed and false.
+
+- **Positions in this frame.** A magenta cross marks a true molecule with no found position
+  within the matching gate (`trajectory_color_match_gate`). A found position answers one
+  molecule, so of two molecules that share one, the farther is marked. The text above the image
+  gives the counts. Only positions inside the field count: a molecule just outside it can light
+  up the edge of the image without a mark.
+- **Pairs of whole tracks.** Tracks open in the colors the scene gives them. With `Color` set to
+  `by match`, a paired track is blue, a found track without a partner is orange, and a true track
+  without one is magenta. The color belongs to the whole track, so it does not change from frame
+  to frame.
 - **An orange ring is not always a wrong position.** A tracker that breaks one true track in two,
   or switches from one molecule to another, leaves an unpaired track that lies on true molecules
   all the same. The line under the title counts how many of the unpaired found tracks do so in
   at least half of their positions, and the text of a followed
   track names the true tracks it lies on, with the frames spent on each.
-- **Positions in this frame.** A magenta cross marks a true molecule with no found position
-  within the matching gate (`trajectory_color_match_gate`, or two pixels when the scene has
-  none). A found position answers one molecule, so of two molecules that share one, the farther
-  is marked. The text above the image gives the counts. Only positions inside the field count: a
-  molecule just outside it can light up the edge of the image without a mark.
-- `Show` switches both views between the found and the true tracks.
+
+**Any other set**, such as the result of another tracker: both sets go by their `display_name`,
+shortened on the buttons, and nothing is called true, missed or false. When the scene has
+`matched_other_ids`, `Color` offers the pairs here too.
 
 The input is a plain `Dict{String,Any}` of arrays and scalars, the *scene*. Nothing in the
 viewer depends on the tracker that produced it; an exporter in the tracking package writes
@@ -135,12 +145,12 @@ resolution WGLMakie draws in, and is a stated non-goal, like sizes.
 | `pixel_size` | `Float64` | pixel size in μm, in [1e-4, 1e3] |
 | `sub_steps` | `Int` | model steps per source frame; `1` when `z` is the frame |
 | `source_frames` | `Vector{Int}` | the source frame numbers, non-empty, for example `collect(1:T)` |
-| `state_source` | `String` | what the shown tracks are, for example `"map"` (not shown on the screen) |
+| `state_source` | `String` | what the shown tracks are, for example `"map"` (not shown on the screen; put it in `display_name` to show it) |
 | `raw_xyz` | `Matrix{Float32}`, `(nx*ny*T, 3)` | voxel centers (x, y, frame), see the conventions |
 | `raw_scaled_intensity` | `Vector{Float32}`, length `nx*ny*T` | voxel intensity scaled to `[0, 1]` (finite), same order as `raw_xyz` |
 | `track_x`, `track_y`, `track_z` | `Vector{Vector{Float32}}` | one vector per track: position in μm and z in frames |
 | `track_fine_frames` | `Vector{Vector{Int}}` | the (fine) frame of each track point; a jump `> 1` is drawn as a dashed gap segment |
-| `track_colors` | `Matrix{Float32}`, `(n_tracks, 3)` | RGB, every value in `[0, 1]` |
+| `track_colors` | `Matrix{Float32}`, `(n_tracks, 3)` | RGB, every value in `[0, 1]`; drawn a little lighter, and a very dark one lighter still, to show on black |
 
 `T = length(source_frames)`. The voxels are dense: `raw_xyz` and `raw_scaled_intensity` hold
 every pixel of every frame (`nx*ny*T` rows), in both `raw_render_mode` values. The older sparse
@@ -165,13 +175,13 @@ How the key describes the raw camera data depends on the optional `raw_render_mo
 | `track_ids` | `Vector{Int}` | id of each track, one per track (default `1:n_tracks`; the default is used everywhere, including `trajectory_color_matches`) |
 | `track_labels` | `Vector{String}` | label of each track (default prefix + index) |
 | `track_label_prefix` | `String` | label prefix, default `"T"` |
-| `track_id_description` | `String` | what `track_ids` are (not shown on the screen) |
-| `display_name` | `String` | name of this track set; that of the found set is shown under the title as "found by" |
+| `track_id_description` | `String` | what `track_ids` are, shown with the id of a followed track (default `"trajectory id"`) |
+| `display_name` | `String` | name of this track set, shown under the title and, for a set that is not the truth, wherever the set is named (default `"first set"`, `"second set"`) |
 | `matched_other_ids` | `Vector{Int}`, one per track | per track, the id of its match in the other set, `0` for none; used for the pairs when there is no `trajectory_color_matches` |
 | `raw_intensity_unit` | `String` | unit in the key, default `"photons"` |
-| `raw_alpha_min`, `raw_alpha_max` | `Float32` | voxel opacity range at the strong setting, each in `[0, 1]` (defaults `0.0005`, `0.06`); the faint setting is 0.4 of it |
+| `raw_alpha_min`, `raw_alpha_max` | `Float32` | voxel opacity range, each in `[0, 1]` (defaults `0.0005`, `0.06`); the `faint` setting draws 0.4 of it |
 | `raw_alpha_gamma` | `Float32` | voxel opacity gamma, `> 0` (default `1.15`) |
-| `ground_truth_tracks` | `Dict{String,Any}` | a second track set, see below |
+| `ground_truth_tracks` | `Dict{String,Any}` | a second track set, the truth or any other, see below |
 | `trajectory_color_matches` | `Vector{@NamedTuple{truth_id::Int, estimate_id::Int}}` | shared colors for matched tracks, see below |
 | `trajectory_color_match_gate` | `Float64` | matching gate in μm; required with `trajectory_color_matches` |
 | `links` | `Dict{String,Any}` | link probabilities, see below |
@@ -218,12 +228,13 @@ step, `track_fine_frames` holds it and `z = (step - 0.5)/k + 0.5`).
 - **One client.** Two browser clients on one live figure corrupt Makie's shared layout; see
   the output routes.
 
-### Ground-truth tracks
+### The second track set
 
 `ground_truth_tracks` is a Dict with the same track keys (`track_x`, `track_y`, `track_z`,
 `track_fine_frames`, `track_colors`, and the optional `track_ids`, `track_labels`,
 `track_label_prefix`, `display_name`, `matched_other_ids`). It turns on the `Show`
-control, the pairs and the counts. The scene itself is the found set.
+control and the counts. The scene itself is the found set. The set is shown as the truth only
+when the scene has `trajectory_color_matches`, whose `truth_id` names it so.
 
 ### Color matches
 
@@ -232,8 +243,7 @@ fields (named tuples; extra fields are dropped), together with
 `trajectory_color_match_gate` (`Float64`, the matching gate in μm, shown
 under the title). It requires `ground_truth_tracks`; `truth_id` is a `ground_truth_tracks` track id
 and `estimate_id` a found track id. Matched tracks must carry the same color in both sets;
-the viewer shows these colors, raised to a brightness that is visible on black, with `Color` set
-to `one per track`.
+the viewer opens in these colors.
 
 ### Links
 
@@ -299,12 +309,14 @@ drawn colors (`links_alpha`) and widths (`links_width`) against the chosen mappi
 
 ## Size of the window
 
-A served view takes the size of the browser window. The controls need a width of about 1180
+With `:server` the view takes the size of the browser window, whatever `size` is. The controls need a width of about 1180
 pixels; in a narrower window the ones at the right are cut off.
 
-`frame_window` sets how many frames either side of the current one the 3D view shows at first
-(default 10). `frame_window=nothing` always shows the whole movie, as does a movie of at most
-`2frame_window + 1` frames.
+A live view (`:serve`, `:server`) opens its 3D view on the 10 frames either side of the current
+one, with a control for the whole movie. The saved page of `:html` and the figure of `:none`
+show the whole movie, because nobody can switch a saved picture. `frame_window` sets the number
+of frames for any of them, and `frame_window=nothing` the whole movie; a movie of at most
+`2frame_window + 1` frames is always shown whole.
 
 ## Output routes
 

@@ -63,18 +63,21 @@ function _view_state(scene, track_sets; frame_inspector, frame_window)
     partners = _track_partners(track_sets)
     windowed = frame_inspector && !isnothing(frame_window) &&
         n_frames > 2 * frame_window + 1
+    # The box shown in 3D, (x, x, y, y, z, z), as it is after any zoom or pan in 3D.
+    box = Makie.Observable((0.0f0, extent[1], 0.0f0, extent[2], 0.5f0, n_frames + 0.5f0))
     source = Makie.Observable(:found)
-    color_mode = Makie.Observable(isnothing(partners) ? :track : :match)
+    color_mode = Makie.Observable(:track)
     frame = Makie.Observable(cld(n_frames, 2))
     selected_track = Makie.Observable(0)
     near = Makie.Observable(windowed)
     roi_bounds = Makie.Observable((0.0f0, extent[1], 0.0f0, extent[2]))
-    window = Makie.lift(frame, near) do frame_index, is_near
+    # Notified only by a change, so that a step of the frame moves nothing else.
+    window = Makie.lift(frame, near; ignore_equal_values=true) do frame_index, is_near
         is_near ? _frame_window(frame_index, n_frames, frame_window) : (1, n_frames)
     end
-    # The 3D box as drawn: (x, x, y, y, z, z). Without the inspector nothing crops it.
-    clip_box = Makie.lift(roi_bounds, window) do bounds, (lower, upper)
-        frame_inspector ? (bounds..., lower - 0.5f0, upper + 0.5f0) : nothing
+    shown_frames = Makie.lift(box; ignore_equal_values=true) do bounds
+        lower = clamp(ceil(Int, bounds[5]), 1, n_frames)
+        (lower, clamp(floor(Int, bounds[6]), lower, n_frames))
     end
     own_colors = Dict(set => _own_track_colors(data) for (set, data) in track_sets)
     colors(fade) = Makie.lift(source, color_mode, selected_track) do set, mode, selected
@@ -83,6 +86,7 @@ function _view_state(scene, track_sets; frame_inspector, frame_window)
     (;
         n_frames,
         extent,
+        names=SetNames(scene, track_sets),
         partners,
         windowed,
         source,
@@ -92,8 +96,11 @@ function _view_state(scene, track_sets; frame_inspector, frame_window)
         near,
         roi_bounds,
         window,
-        clip_box,
-        haze=Makie.Observable(:faint),
+        box,
+        shown_frames,
+        # Without the inspector nothing crops the tracks: they are drawn outside the box too.
+        clipping=frame_inspector ? (;) : (; clip_planes=Plane3f[]),
+        haze=Makie.Observable(:full),
         plane_visible=Makie.Observable(true),
         links_visible=Makie.Observable(true),
         names_visible=Makie.Observable(false),
@@ -104,7 +111,6 @@ function _view_state(scene, track_sets; frame_inspector, frame_window)
     )
 end
 
-const HIDDEN_POINT = Point3f(-1.0f6, -1.0f6, -1.0f6)
 const CLEAR = RGBAf(0, 0, 0, 0)
 
 function _add_raw_voxels!(ax, scene, state)
@@ -145,14 +151,14 @@ end
 
 # All tracks of the displayed set in a few plots: WGLMakie pays a browser-side cost per
 # plot, so one plot per track left the canvas blank for long on large scenes. Buffers keep
-# a fixed length (see _line_segments): only their contents change with the view.
+# a fixed length (see _line_segments). The 3D axis's clip planes cut the lines to its box in
+# the browser, so a new frame, zoom or pan sends no track again.
 function _add_tracks!(ax, state, render_sets)
     capacity(field) = maximum(
         render -> 2 * max(length(getfield(render, field)) - 1, 0), values(render_sets);
         init=0)
-    segments(field, size) = Makie.lift(state.source, state.clip_box) do source, bounds
-        _padded(_line_segments(getfield(render_sets[source], field), bounds), size,
-            HIDDEN_POINT)
+    segments(field, size) = Makie.lift(state.source) do source
+        _padded(_line_segments(getfield(render_sets[source], field)), size, HIDDEN_POINT)
     end
     # `state.source` already has its new value whenever the colors change.
     vertex_colors(field, size, alpha) = Makie.lift(state.track_colors_3d) do colors
@@ -161,7 +167,7 @@ function _add_tracks!(ax, state, render_sets)
                          for track in tracks]
         _padded(_segment_colors(vertices), size, CLEAR)
     end
-    style = (; transparency=true, overdraw=true, clip_planes=Plane3f[])
+    style = (; transparency=true, overdraw=true, state.clipping...)
 
     continuous_capacity = capacity(:continuous_points)
     gap_capacity = capacity(:gap_points)
@@ -183,10 +189,8 @@ function _add_tracks!(ax, state, render_sets)
             linewidth=1.3, linestyle=:dash, style...))
     end
     if singleton_capacity > 0
-        points = Makie.lift(state.source, state.clip_box) do source, bounds
-            singles = render_sets[source].singleton_points
-            _padded(isnothing(bounds) ? singles : _clipped_points(singles, bounds),
-                singleton_capacity, HIDDEN_POINT)
+        points = Makie.lift(state.source) do source
+            _padded(render_sets[source].singleton_points, singleton_capacity, HIDDEN_POINT)
         end
         colors = Makie.lift(state.track_colors_3d) do track_colors
             tracks = render_sets[state.source[]].singleton_tracks
@@ -195,15 +199,13 @@ function _add_tracks!(ax, state, render_sets)
         push!(plots, scatter!(ax, points; color=colors, markersize=6, style...))
     end
     # The followed track again, thick, on top of the others.
-    selected_segments = Makie.lift(
-        state.source, state.clip_box, state.selected_track,
-    ) do source, bounds, selected
+    selected_segments = Makie.lift(state.source, state.selected_track) do source, selected
         render = render_sets[source]
         selected == 0 && return fill(HIDDEN_POINT, continuous_capacity)
         points = [track == selected ? point : Point3f(NaN32)
                   for (point, track) in zip(render.continuous_points,
                                             render.continuous_tracks)]
-        _padded(_line_segments(points, bounds), continuous_capacity, HIDDEN_POINT)
+        _padded(_line_segments(points), continuous_capacity, HIDDEN_POINT)
     end
     selected_plots = Any[]
     if continuous_capacity > 0
@@ -230,29 +232,12 @@ function _add_links!(ax, state, links; link_alpha, link_width)
             Point3f(links["x0"][index], links["y0"][index], links["z0"][index]),
             Point3f(links["x1"][index], links["y1"][index], links["z1"][index]))
     end
-    function clipped(link, bounds)
-        first_point, second_point = endpoints[2link - 1], endpoints[2link]
-        isnothing(bounds) || return _clip_segment(first_point, second_point, bounds)
-        all(isfinite, first_point) && all(isfinite, second_point) ?
-            (first_point, second_point) : nothing
-    end
     shown = Makie.lift((source, visible) -> visible && source === :found,
         state.source, state.links_visible)
-    points = Makie.lift(shown, state.clip_box) do visible, bounds
-        output = fill(HIDDEN_POINT, 2 * n_links)
-        visible || return output
-        for link in 1:n_links
-            ends = clipped(link, bounds)
-            isnothing(ends) && continue
-            output[2link - 1], output[2link] = ends
-        end
-        output
-    end
-    plot = linesegments!(ax, points; color=colors,
+    plot = linesegments!(ax, endpoints; color=colors,
         linewidth=_link_widths(link_width, weights), transparency=true, overdraw=true,
-        visible=shown, clip_planes=Plane3f[])
-    count_inside(bounds) = count(link -> !isnothing(clipped(link, bounds)), 1:n_links)
-    (; plot, points, n_links, weights, count_inside)
+        visible=shown, state.clipping...)
+    (; plot, n_links, weights)
 end
 
 # A dimer is still drawn as its two tracks; a gold path at their midpoint marks the
@@ -264,19 +249,17 @@ function _add_dimers!(ax, state, render_sets)
         render -> length(render.dimer_onset_points), values(render_sets); init=0)
     plots = Any[]
     segment_capacity > 0 || return plots
-    path = Makie.lift(state.source, state.clip_box) do source, bounds
-        _padded(_line_segments(render_sets[source].dimer_points, bounds),
-            segment_capacity, HIDDEN_POINT)
+    path = Makie.lift(state.source) do source
+        _padded(_line_segments(render_sets[source].dimer_points), segment_capacity,
+            HIDDEN_POINT)
     end
-    marks(field) = Makie.lift(state.source, state.clip_box) do source, bounds
-        points = getfield(render_sets[source], field)
-        _padded(isnothing(bounds) ? points : _clipped_points(points, bounds),
-            episode_capacity, HIDDEN_POINT)
+    marks(field) = Makie.lift(state.source) do source
+        _padded(getfield(render_sets[source], field), episode_capacity, HIDDEN_POINT)
     end
     labels = Makie.lift(state.source) do source
         _padded(render_sets[source].dimer_labels, episode_capacity, "")
     end
-    style = (; overdraw=true, clip_planes=Plane3f[])
+    style = (; overdraw=true, state.clipping...)
     for (width, alpha) in ((7.0, 0.25f0), (2.6, 1.0f0))
         push!(plots, linesegments!(ax, path; color=_with_alpha(DIMER_COLOR, alpha),
             linewidth=width, transparency=true, style...))
@@ -285,13 +268,13 @@ function _add_dimers!(ax, state, render_sets)
         marker=:diamond, markersize=12, strokecolor=RGBAf(0.2, 0.1, 0, 1),
         strokewidth=1.4, style...))
     push!(plots, text!(ax, marks(:dimer_label_points); text=labels, color=DIMER_COLOR,
-        fontsize=16, offset=(8, 8), align=(:left, :bottom), overdraw=true))
+        fontsize=16, offset=(8, 8), align=(:left, :bottom), style...))
     plots
 end
 
 # The key: one entry per kind of mark on the screen, drawn as it is drawn there.
 function _add_key!(
-    position, scene, state, render_sets; frame_inspector, has_truth, has_dimers,
+    position, scene, state, render_sets; frame_inspector, has_dimers,
 )
     entries = Tuple{Any,Any}[]
     ring(color) = MarkerElement(; marker=Makie.Circle, markersize=13,
@@ -304,28 +287,34 @@ function _add_key!(
     texts(found, truth, other) = Makie.lift(
         (source, mode) -> by_match(source, mode, found, truth, other),
         state.source, state.color_mode)
+    own = "a track, in its own color"
+    own_color = RGBf(0.75, 0.9, 0.6)
+    track_color = Makie.lift(mode -> mode === :match ? MATCHED_COLOR : own_color,
+        state.color_mode)
     if isnothing(state.partners)
-        push!(entries, (mark(RGBf(0.75, 0.9, 0.6)), "a track (each has its own color)"))
+        push!(entries, (mark(own_color), own))
     else
-        push!(entries, (mark(Makie.lift(mode -> mode === :match ? MATCHED_COLOR :
-                RGBf(0.75, 0.9, 0.6), state.color_mode)),
-            texts("found track, paired with a true track",
-                "true track, paired with a found track", "a track (each has its own color)")))
+        paired, unpaired = state.names.has_truth ?
+            (("found track, paired with a true track", "true track, paired with a found track"),
+             ("found track, unpaired (piece, switch or extra)",
+              "true track, unpaired (missed or in pieces)")) :
+            (ntuple(_ -> "track with a match in the other set", 2),
+             ntuple(_ -> "track with no match in the other set", 2))
+        push!(entries, (mark(track_color), texts(paired..., own)))
         push!(entries, (mark(Makie.lift((source, mode) -> by_match(source, mode,
                 UNMATCHED_COLOR, MISSED_COLOR, BACKGROUND), state.source, state.color_mode)),
-            texts("found track, unpaired (piece, switch or extra)",
-                "true track, unpaired (missed or in pieces)", " ")))
+            texts(unpaired..., "to see the pairs: Color, by match")))
     end
     if frame_inspector
-        if has_truth
+        if state.names.has_truth
             push!(entries, (MarkerElement(; marker=:xcross, markersize=14,
-                markercolor=MISSED_COLOR), "true molecule, nothing found on it"))
+                markercolor=MISSED_COLOR), "true molecule with no found position of its own"))
         else
             push!(entries, (MarkerElement(; marker=Makie.Circle, markersize=11,
                 markercolor=RGBf(0.85, 0.85, 0.85)), "bright spot, no ring: nothing found"))
         end
         push!(entries, (line(SELECTED_COLOR; linewidth=5), "the track you are following"))
-        push!(entries, (line(MATCHED_COLOR; linewidth=1.5),
+        push!(entries, (line(track_color; linewidth=1.5),
             "in the image: path of the last $TRAIL_FRAMES frames"))
     end
     if any(render -> !isempty(render.gap_points), values(render_sets))
@@ -334,7 +323,7 @@ function _add_key!(
     end
     if any(render -> !isempty(render.singleton_points), values(render_sets))
         push!(entries, (MarkerElement(; marker=Makie.Circle, markersize=6,
-            markercolor=MATCHED_COLOR), "lone dot in 3D: track of one frame"))
+            markercolor=track_color), "lone dot in 3D: track of one frame"))
     end
     if haskey(scene, "links")
         push!(entries, (line(LINK_COLOR; linewidth=2), "possible link the tracker did not use"))
@@ -356,7 +345,7 @@ function _build_figure(
     azimuth=-1.22,
     elevation=0.40,
     frame_inspector=false,
-    frame_window=10,
+    frame_window=nothing,
     link_alpha=identity,
     link_width=2.0,
 )
@@ -367,10 +356,10 @@ function _build_figure(
     frame_sets = Dict(
         source => _frame_track_data(set, length(source_frames), scene["sub_steps"])
         for (source, set) in track_sets)
-    has_truth = haskey(track_sets, :ground_truth)
     state = _view_state(scene, track_sets; frame_inspector, frame_window)
     n_frames = state.n_frames
     x_extent, y_extent = state.extent
+    names = state.names
     links = get(scene, "links", nothing)
     has_dimers = any(set -> any(startswith("dimer_"), keys(set)), values(track_sets))
     targets = ControlTarget[]
@@ -381,17 +370,17 @@ function _build_figure(
     title_text = get(scene, "title", "Tracks over raw camera data")
     Label(header[1, 1], _wrapped(fig, title_text, 21); fontsize=19, font=:bold,
         tellwidth=false)
-    gate = _match_gate(scene)
-    under = has_truth ?
-        _molecules_under(frame_sets[:found], frame_sets[:ground_truth], gate) : nothing
-    summary_text = _summary_text(track_sets, n_frames, state.partners, gate, under)
+    under = names.has_truth ? _molecules_under(frame_sets[:found], frame_sets[:ground_truth],
+        Float32(scene["trajectory_color_match_gate"])) : nothing
+    summary_text = _summary_text(
+        scene, track_sets, names, n_frames, state.partners, under)
     Label(header[2, 1], _wrapped(fig, summary_text, 15); fontsize=15, tellwidth=false)
     rowgap!(header, 4)
 
     views = Makie.GridLayout(fig[2, 1])
     ax = Axis3(
         views[1, 1];
-        title=Makie.lift(state.window) do (lower, upper)
+        title=Makie.lift(state.shown_frames) do (lower, upper)
             first_frame, last_frame = source_frames[lower], source_frames[upper]
             (lower, upper) == (1, n_frames) ?
                 "Tracks over time, whole movie (frames $first_frame to $last_frame)" :
@@ -401,10 +390,10 @@ function _build_figure(
         xlabel="x (μm)",
         ylabel="y (μm)",
         zlabel="frame",
-        zticks=Makie.lift(window -> _frame_ticks(source_frames, window...), state.window),
+        zticks=Makie.lift(shown -> _frame_ticks(source_frames, shown...), state.shown_frames),
         azimuth,
         elevation,
-        aspect=_box_aspect(state.roi_bounds[]),
+        aspect=_box_aspect(state.box[]),
         viewmode=:fitzoom,
         protrusions=(20, 55, 45, 20),
         xgridvisible=false,
@@ -430,7 +419,8 @@ function _build_figure(
     link_layer = isnothing(links) ? nothing :
         _add_links!(ax, state, links; link_alpha, link_width)
     dimer_plots = _add_dimers!(ax, state, render_sets)
-    limits!(ax, 0, x_extent, 0, y_extent, 0.5, n_frames + 0.5)
+    limits!(ax, state.box[]...)
+    Makie.on(limits -> (state.box[] = _box_bounds(limits); nothing), ax.finallimits)
 
     inspector = frame_inspector ?
         _add_frame_inspector!(fig, views, ax, scene, state, frame_sets, under, targets) : nothing
@@ -446,7 +436,7 @@ function _build_figure(
         column += 1
     end
     _choice!(row3d, column, targets, :haze, "Camera data",
-        ["off" => :off, "faint" => :faint, "strong" => :strong], state.haze)
+        ["off" => :off, "faint" => :faint, "full" => :full], state.haze)
     column += 1
     if frame_inspector
         _choice!(row3d, column, targets, :highlight, "Image plane",
@@ -465,14 +455,15 @@ function _build_figure(
         row2d = Makie.GridLayout(panel[2, 1]; halign=:left)
         Label(row2d[1, 1], "Both views"; font=:bold, width=74, halign=:left)
         column = 2
-        if has_truth
-            _choice!(row2d, column, targets, :trajectory_source, "Show",
-                ["found tracks" => :found, "true tracks" => :ground_truth], state.source)
+        if haskey(track_sets, :ground_truth)
+            options = [(names.has_truth ? "$(TRUTH_WORDS[set]) tracks" : names.short[set]) => set
+                       for set in (:found, :ground_truth)]
+            _choice!(row2d, column, targets, :trajectory_source, "Show", options, state.source)
             column += 1
         end
         if !isnothing(state.partners)
             _choice!(row2d, column, targets, :color_mode, "Color",
-                ["by match" => :match, "one per track" => :track], state.color_mode)
+                ["own colors" => :track, "by match" => :match], state.color_mode)
             column += 1
         end
         _choice!(row2d, column, targets, :track_ids, "Names in image",
@@ -490,7 +481,7 @@ function _build_figure(
     function reset_view!()
         ax.azimuth[] = azimuth
         ax.elevation[] = elevation
-        state.haze[] === :faint || (state.haze[] = :faint)
+        state.haze[] === :full || (state.haze[] = :full)
         state.links_visible[] || (state.links_visible[] = true)
         if isnothing(inspector)
             limits!(ax, 0, x_extent, 0, y_extent, 0.5, n_frames + 0.5)
@@ -505,7 +496,7 @@ function _build_figure(
     colgap!(view_buttons, 6)
 
     key = _add_key!(fig[6, 1], scene, state, render_sets;
-        frame_inspector, has_truth, has_dimers)
+        frame_inspector, has_dimers)
     rowgap!(fig.layout, 8)
 
     # A new set has other tracks: drop the selection first, so no layer looks up an index

@@ -47,7 +47,7 @@ function reading_scene(; T=40, truth=true)
     scene
 end
 
-const VIEW = build(reading_scene())
+const VIEW = build(reading_scene(); frame_window=10)     # as in a live view
 const CTL = VIEW.controls
 const INSP = CTL.inspector
 reset!() = CTL.reset_view()
@@ -78,6 +78,7 @@ end
           "2 of them pair up (within 0.1 μm).  Of the tracker's other 2, 1 follow true " *
           "molecules (pieces or switches), 1 follow none."
     # Color by match: whole tracks, so a color does not change from frame to frame.
+    CTL.state.color_mode[] = :match
     colors = Dict(1 => TV.MATCHED_COLOR, 2 => TV.MATCHED_COLOR, 3 => TV.UNMATCHED_COLOR,
         4 => TV.UNMATCHED_COLOR)
     for frame in (1, 15, 30)
@@ -98,12 +99,9 @@ end
     INSP.toggle_trajectory_source()
     alone = Makie.RGBAf(TV.MISSED_COLOR.r, TV.MISSED_COLOR.g, TV.MISSED_COLOR.b, 1)
     @test findall(==(alone), INSP.marks[].ring_colors) == [3, 4]
-    # one color per track: the scene's colors, bright enough to see on black
     reset!()
-    CTL.state.color_mode[] = :track
+    @test CTL.state.color_mode[] === :track                # the scene's own colors
     @test allunique(INSP.marks[].ring_colors)
-    @test all(c -> 0.299c.r + 0.587c.g + 0.114c.b >= 0.49, INSP.marks[].ring_colors)
-    reset!()
 end
 
 @testset "one found position answers one molecule" begin
@@ -143,8 +141,9 @@ end
     @test isnothing(TV._track_partners(TV._track_sets(unknown)))
     view = build(scene)
     @test view.health.passed
-    @test view.controls.summary_text == "4 tracks found, 4 true tracks"
-    @test view.controls.state.color_mode[] === :track
+    @test view.controls.summary_text ==
+          "Two sets of tracks.  first set: 4 tracks.  second set: 4 tracks."
+    @test !any(target -> target.name === :color_mode, view.controls.targets)
     scene["matched_other_ids"] = [11, 12, 0, 99]            # 99 is no true track
     expected = Dict(:found => [1, 2, 0, 0], :ground_truth => [1, 2, 0, 0])
     @test TV._track_partners(TV._track_sets(TV.validate_scene(scene))) == expected
@@ -162,6 +161,11 @@ end
     @test INSP.marks[].chosen == [Point2f(1, 1)] && INSP.marks[].chosen_label == "T1"
     alphas = [color.alpha for color in CTL.state.track_colors_3d[]]
     @test alphas == [1, TV.FADE_3D, TV.FADE_3D, TV.FADE_3D]
+    side() = (INSP.chosen_label_plot.align[], Tuple(sign.(INSP.chosen_label_plot.offset[][1:2])))
+    @test side() == ((:left, :bottom), (1, 1))
+    INSP.set_roi((0, 1.1, 0, 1.05))                 # the ring is now in the top right corner
+    @test side() == ((:right, :top), (-1, -1))
+    INSP.set_roi((0, 5, 0, 5))
     @test INSP.select_track_at(Point2f(2.5, 3)) == 0
     @test isempty(INSP.marks[].chosen)
     @test all(color -> color.alpha == 1, CTL.state.track_colors_3d[])
@@ -204,10 +208,16 @@ end
     @test TV._frame_window(3, 8, 10) == (1, 8)
     reset!()
     INSP.set_frame(20)
-    zs = [point[3] for point in drawn(CTL.track_layer.continuous_points[])]
-    @test extrema(zs) == (9.5, 30.5)                       # cut at the faces of the box
+    # The axis's planes cut the lines at the faces of its box.
+    z_faces() = CTL.state.box[][5:6]
+    cut_by_box() = all(CTL.trajectory_plots) do plot
+        length(plot.clip_planes[]) == 6 &&
+            plot.clip_planes[] == VIEW.axis.scene.theme.clip_planes[]
+    end
+    @test z_faces() == (9.5, 30.5) && cut_by_box()
     @test VIEW.axis.title[] == "Tracks over time, frames 10 to 30"
     CTL.state.near[] = false
+    @test z_faces() == (0.5, 40.5) && cut_by_box()
     zs = [point[3] for point in drawn(CTL.track_layer.continuous_points[])]
     @test extrema(zs) == (1, 40)
     @test VIEW.axis.title[] == "Tracks over time, whole movie (frames 1 to 40)"
@@ -242,12 +252,17 @@ end
     reset!()
 end
 
-@testset "nothing cut off or overlapping at $width pixels" for width in (1200, 1650)
+@testset "nothing cut off or overlapping at $width pixels, comparison: $comparison" for
+        width in (1200, 1650), comparison in (false, true)
     scene = reading_scene()
     scene["links"] = Dict{String,Any}("x0" => [1.0], "y0" => [1.0], "z0" => [5.0],
         "x1" => [2.0], "y1" => [1.0], "z1" => [6.0], "w" => [0.5], "on_map" => [false])
     scene["title"] = "A long title that says at length what was simulated, " ^ 4
-    view = build(scene; size=(width, 850))
+    comparison && delete!(scene, "trajectory_color_matches")
+    scene["matched_other_ids"] = [11, 12, 0, 0]
+    scene["display_name"] = "First tracker with a name that is far too long for a button"
+    scene["ground_truth_tracks"]["display_name"] = "Another " * scene["display_name"]
+    view = build(scene; size=(width, 850), frame_window=10)
     text_box(block) = Makie.Rect2f(Makie.boundingbox(block.blockscene.plots[1], :data))
     layout_box(block) = Makie.Rect2f(block.layoutobservables.computedbbox[])
     inside(box) = minimum(box)[1] >= 0 && minimum(box)[2] >= 0 &&
@@ -255,9 +270,18 @@ end
     overlap(a, b) = all(minimum(a) .+ 0.5 .< maximum(b) .- 0.5) &&
         all(minimum(b) .+ 0.5 .< maximum(a) .- 0.5)
     INSP_ = view.controls.inspector
+    title_start = r"Tracks over time|Camera image|In this frame"
     for track in (0, 2)                                  # the hint line, then the longest line
         INSP_.selected_track[] = track
         labels = [text_box(b) for b in view.figure.content if b isa Makie.Label]
+        # the titles over the two views
+        titles = [Makie.Rect2f(Makie.boundingbox(plot, :data))
+                  for axis in (view.axis, INSP_.frame_axis) for plot in axis.blockscene.plots
+                  if plot isa Makie.Text && any(text -> startswith(string(text), title_start),
+                                                Makie.to_value(plot.text) isa AbstractVector ?
+                                                plot.text[] : [plot.text[]])]
+        @test length(titles) == 3
+        append!(labels, titles)
         boxes = [layout_box(b) for b in view.figure.content if b isa Makie.Box]
         views = [layout_box(b) for b in (view.axis, INSP_.frame_axis, INSP_.slider_axis,
                                          view.controls.key)]

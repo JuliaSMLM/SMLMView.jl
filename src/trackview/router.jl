@@ -17,9 +17,8 @@ function _track_at_3d(ax, state, render, position; radius=8.0)
                              (render.gap_points, render.gap_tracks))
         for index in 2:length(points)
             tracks[index] == tracks[index - 1] || continue
-            ends = isnothing(state.clip_box[]) ? (points[index - 1], points[index]) :
-                _clip_segment(points[index - 1], points[index], state.clip_box[])
-            (isnothing(ends) || !all(isfinite, ends[1]) || !all(isfinite, ends[2])) && continue
+            ends = _clip_segment(points[index - 1], points[index], state.box[])
+            isnothing(ends) && continue
             a, b = pixel(ends[1]), pixel(ends[2])
             along = b - a
             length2 = sum(abs2, along)
@@ -29,8 +28,7 @@ function _track_at_3d(ax, state, render, position; radius=8.0)
         end
     end
     for (point, track) in zip(render.singleton_points, render.singleton_tracks)
-        isnothing(state.clip_box[]) ||
-            only(_clipped_points([point], state.clip_box[])) == point || continue
+        _inside_box(point, state.box[]) || continue
         distance = hypot((pixel(point) - target)...)
         distance < best_distance && ((best_track, best_distance) = (track, distance))
     end

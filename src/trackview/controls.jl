@@ -55,7 +55,7 @@ end
 # width after a resize, which leaves empty rows, so the lines are broken here.
 function _wrapped(fig, text, fontsize)
     text isa Makie.Observable || (text = Makie.Observable(text))
-    Makie.lift(text, fig.scene.viewport) do content, viewport
+    Makie.lift(text, fig.scene.viewport; ignore_equal_values=true) do content, viewport
         _break_lines(content, floor(Int, (widths(viewport)[1] - 40) / (0.49 * fontsize)))
     end
 end
