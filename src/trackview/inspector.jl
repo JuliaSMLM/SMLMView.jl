@@ -1,316 +1,110 @@
-# The 2D frame inspector: frame axis, slider, toggles, ROI sync, track pick.
+# The camera image beside the 3D view: one frame with a ring per position, the path behind
+# it, the marks of what was not found, the frame slider and play button, and the line that
+# describes the followed track.
+
+const PLAY_FRAMES_PER_SECOND = 8
 
 function _add_frame_inspector!(
-    fig,
-    ax,
-    scene,
-    roi_bounds,
-    trajectory_source,
-    track_sets,
+    fig, views, ax, scene, state, frame_track_sets, under, targets,
 )
     source_frames = scene["source_frames"]
-    n_frames = length(source_frames)
-    n_frames > 0 ||
-        throw(ArgumentError("frame inspector requires at least one frame"))
-    nx = scene["nx"]
-    ny = scene["ny"]
+    n_frames = state.n_frames
     pixel_size = scene["pixel_size"]
-    sub_steps = scene["sub_steps"]
-    frame_track_sets = Dict(
-        source => _frame_track_data(track_scene, n_frames, sub_steps)
-        for (source, track_scene) in track_sets
-    )
+    x_extent, y_extent = state.extent
     has_ground_truth = haskey(frame_track_sets, :ground_truth)
-    x_extent = Float32(nx * pixel_size)
-    y_extent = Float32(ny * pixel_size)
-    initial_frame = cld(n_frames, 2)
+    gate = _match_gate(scene)
+    initial_frame = state.frame[]
+    selected_frame, selected_track = state.frame, state.selected_track
+    inside((x, y)) = 0 <= x <= x_extent && 0 <= y <= y_extent
 
-    selected_frame = Makie.Observable(initial_frame)
-    selected_track = Makie.Observable(0)
-    track_ids_active = Makie.Observable(false)
-    browser_event_count = Makie.Observable(0)
-    last_browser_action = Makie.Observable("awaiting first browser event")
-    backend_health = Makie.Observable("backend: unchecked")
-    browser_connection = Makie.Observable("browser: waiting")
-
-    function record_browser_event!(action)
-        browser_event_count[] = browser_event_count[] + 1
-        last_browser_action[] = String(action)
-        nothing
+    # The frame's true molecules without a found position, and the counts for its title.
+    function compare_frame(frame)
+        found = frame_track_sets[:found].frame_label_positions[frame]
+        has_ground_truth || return (; missed=Point2f[], n_true=0,
+            n_found=count(inside, found), n_extra=0)
+        truth = frame_track_sets[:ground_truth].frame_label_positions[frame]
+        answered, used = _answered(truth, found, gate)
+        (;
+            missed=Point2f[point for (point, has_answer) in zip(truth, answered)
+                           if inside(point) && !has_answer],
+            n_true=count(inside, truth),
+            n_found=count(inside, found),
+            n_extra=count(((point, is_used),) -> inside(point) && !is_used,
+                zip(found, used)),
+        )
     end
-    selected_core_color = Makie.lift(
-        selected_track,
-        trajectory_source,
-    ) do track_index, source
-        data = frame_track_sets[source]
-        track_index == 0 || track_index > data.n_tracks ?
-            RGBf(0.92, 0.94, 0.98) : data.track_core_colors[track_index]
-    end
-    selected_halo_color = Makie.lift(selected_core_color) do color
-        RGBAf(color.r, color.g, color.b, 0.30f0)
-    end
-    slider_axis = Axis(
-        fig[1, 4];
-        limits=(0.0, 1.0, 0.5, n_frames + 0.5),
-        width=48,
-        backgroundcolor=RGBf(0.025, 0.027, 0.032),
-    )
-    hidedecorations!(slider_axis)
-    hidespines!(slider_axis)
-    lines!(
-        slider_axis,
-        Point2f[(0.5f0, 1.0f0), (0.5f0, Float32(n_frames))];
-        color=RGBAf(0.42, 0.45, 0.50, 0.95),
-        linewidth=8,
-    )
-    slider_handle = Makie.lift(selected_frame) do frame_index
-        Point2f[Point2f(0.5f0, Float32(frame_index))]
-    end
-    scatter!(
-        slider_axis,
-        slider_handle;
-        color=RGBf(0.10, 0.90, 1.00),
-        markersize=18,
-        strokecolor=RGBAf(0.02, 0.08, 0.10, 0.95),
-        strokewidth=1.5,
-    )
-
-    controls = Makie.GridLayout(fig[2, 3:4])
-    Label(
-        controls[1, 1],
-        "3D frame highlight";
-        color=RGBf(0.84, 0.87, 0.91),
-        fontsize=13,
-        halign=:right,
-    )
-    highlight_active = Makie.Observable(true)
-    toggle_color = Makie.lift(highlight_active) do active
-        active ? RGBf(0.06, 0.58, 0.66) : RGBf(0.16, 0.18, 0.22)
-    end
-    toggle_text = Makie.lift(highlight_active) do active
-        active ? "ON" : "OFF"
-    end
-    highlight_box = Box(
-        controls[1, 2];
-        color=toggle_color,
-        strokecolor=RGBAf(0.10, 0.90, 1.00, 0.72),
-        strokewidth=1.0,
-        cornerradius=8,
-        width=42,
-        height=24,
-        z=-1,
-    )
-    Label(
-        controls[1, 2],
-        toggle_text;
-        color=RGBf(0.92, 0.96, 0.98),
-        fontsize=11,
-        tellwidth=false,
-        tellheight=false,
-    )
-    Label(
-        controls[1, 3],
-        "Click point: select track  ·  Up / Down: frame  ·  zoom 2D: crop 3D ROI";
-        color=RGBf(0.68, 0.72, 0.78),
-        fontsize=12,
-        halign=:left,
-    )
-    Label(
-        controls[2, 1],
-        "2D track IDs";
-        color=RGBf(0.84, 0.87, 0.91),
-        fontsize=13,
-        halign=:right,
-    )
-    id_toggle_color = Makie.lift(track_ids_active) do active
-        active ? RGBf(0.62, 0.10, 0.43) : RGBf(0.16, 0.18, 0.22)
-    end
-    id_toggle_text = Makie.lift(track_ids_active) do active
-        active ? "ON" : "OFF"
-    end
-    id_toggle_box = Box(
-        controls[2, 2];
-        color=id_toggle_color,
-        strokecolor=RGBAf(1.00, 0.22, 0.70, 0.78),
-        strokewidth=1.0,
-        cornerradius=8,
-        width=42,
-        height=24,
-        z=-1,
-    )
-    Label(
-        controls[2, 2],
-        id_toggle_text;
-        color=RGBf(0.96, 0.93, 0.97),
-        fontsize=11,
-        tellwidth=false,
-        tellheight=false,
-    )
-    selected_track_text = Makie.lift(
-        selected_track,
-        trajectory_source,
-    ) do track_index, source
-        data = frame_track_sets[source]
-        if track_index == 0 || track_index > data.n_tracks
-            "Selected: none"
-        else
-            track_scene = data.track_scene
-            id_description = get(
-                track_scene,
-                "track_id_description",
-                "trajectory id",
-            )
-            matched_ids = Int.(get(track_scene, "matched_other_ids", Int[]))
-            match_suffix = if length(matched_ids) < track_index
-                ""
-            elseif matched_ids[track_index] == 0
-                "  ·  unmatched"
-            elseif source === :found
-                "  ·  matched GT id $(matched_ids[track_index])"
-            else
-                "  ·  matched found id $(matched_ids[track_index])"
-            end
-            "Selected: $(data.track_labels[track_index])  ·  $id_description " *
-            "$(data.track_ids[track_index])$match_suffix"
+    # Everything drawn over the image, computed once per change.
+    ring_capacity = maximum(
+        data -> maximum(length, data.frame_label_positions; init=0),
+        values(frame_track_sets); init=0)
+    trail_capacity = maximum(
+        data -> _trail_capacity(data.trail_segments, n_frames),
+        values(frame_track_sets); init=0)
+    missed_capacity = has_ground_truth ?
+        maximum(length, frame_track_sets[:ground_truth].frame_label_positions; init=0) : 0
+    hidden = Point2f(-1.0f6, -1.0f6)
+    marks = Makie.lift(selected_frame, state.track_colors_2d) do frame, colors
+        # `state.source` already has its new value whenever the colors change.
+        data = frame_track_sets[state.source[]]
+        tracks = data.frame_label_tracks[frame]
+        rings = data.frame_label_positions[frame]
+        trail = Point2f[]
+        trail_colors = RGBAf[]
+        for segment in data.trail_segments
+            segment.to <= frame && segment.from >= frame - TRAIL_FRAMES || continue
+            color = colors[segment.track]
+            chosen = segment.track == selected_track[]
+            push!(trail, segment.first, segment.last)
+            append!(trail_colors, fill(
+                _with_alpha(color, chosen ? 1.0f0 : 0.55f0 * color.alpha), 2))
         end
-    end
-    Label(
-        controls[2, 3],
-        selected_track_text;
-        color=selected_core_color,
-        fontsize=15,
-        halign=:left,
-    )
-    source_toggle_box = nothing
-    if has_ground_truth
-        Label(
-            controls[3, 1],
-            "Trajectory source";
-            color=RGBf(0.84, 0.87, 0.91),
-            fontsize=13,
-            halign=:right,
-        )
-        source_toggle_color = Makie.lift(trajectory_source) do source
-            source === :ground_truth ? RGBf(0.16, 0.64, 0.28) :
-                RGBf(0.20, 0.34, 0.68)
-        end
-        source_toggle_text = Makie.lift(trajectory_source) do source
-            source === :ground_truth ? "GT" : "FOUND"
-        end
-        source_toggle_box = Box(
-            controls[3, 2];
-            color=source_toggle_color,
-            strokecolor=RGBAf(0.62, 0.94, 0.72, 0.82),
-            strokewidth=1.0,
-            cornerradius=8,
-            width=68,
-            height=24,
-            z=-1,
-        )
-        Label(
-            controls[3, 2],
-            source_toggle_text;
-            color=RGBf(0.94, 0.98, 0.95),
-            fontsize=11,
-            tellwidth=false,
-            tellheight=false,
-        )
-        Label(
-            controls[3, 3],
-            if haskey(scene, "trajectory_color_matches")
-                matches = scene["trajectory_color_matches"]
-                gate = scene["trajectory_color_match_gate"]
-                "$(length(matches)) shared colors: optimal GT↔FOUND identity " *
-                "match ($(round(gate, digits=2)) μm gate); unmatched remain unique"
-            else
-                found_name = _set_display_name(frame_track_sets[:found], :found)
-                truth_name = _set_display_name(
-                    frame_track_sets[:ground_truth],
-                    :ground_truth,
-                )
-                "FOUND: $found_name  ·  GT: $truth_name"
-            end;
-            color=RGBf(0.68, 0.72, 0.78),
-            fontsize=12,
-            halign=:left,
-            justification=:left,
-            word_wrap=true,
-            tellwidth=false,
+        chosen = findfirst(==(selected_track[]), tracks)
+        (;
+            rings,
+            # The followed track has its own, larger ring.
+            ring_colors=RGBAf[track == selected_track[] ? CLEAR : colors[track]
+                              for track in tracks],
+            trail,
+            trail_colors,
+            chosen=isnothing(chosen) ? Point2f[] : [rings[chosen]],
+            chosen_label=isnothing(chosen) ? "" : data.track_labels[selected_track[]],
         )
     end
-    control_status_text = Makie.lift(
-        backend_health,
-        browser_connection,
-        browser_event_count,
-        last_browser_action,
-        roi_bounds,
-    ) do health, connection, event_count, action, bounds
-        x_lower, x_upper, y_lower, y_upper = bounds
-        "$health  ·  $connection  ·  input events: $event_count  ·  $action  ·  " *
-        "ROI x=$(round(x_lower, digits=2))–$(round(x_upper, digits=2)), " *
-        "y=$(round(y_lower, digits=2))–$(round(y_upper, digits=2)) μm"
-    end
-    control_status_color = Makie.lift(
-        backend_health,
-        browser_connection,
-    ) do health, connection
-        occursin("PASS", health) && connection == "browser: connected" ?
-            RGBf(0.42, 0.92, 0.64) : RGBf(1.00, 0.66, 0.24)
-    end
-    Label(
-        controls[has_ground_truth ? 4 : 3, 1:3],
-        control_status_text;
-        color=control_status_color,
-        fontsize=11,
-        halign=:right,
-        justification=:right,
-        word_wrap=true,
-        tellwidth=false,
-    )
+    padded(field, size, filler) =
+        Makie.lift(values -> _padded(getfield(values, field), size, filler), marks)
+    comparison = Makie.lift(compare_frame, selected_frame)
+    missed = Makie.lift(values -> values.missed, comparison)
 
-    raw_values = scene["raw_scaled_intensity"]
-    raw_stack = reshape(raw_values, ny, nx, n_frames)
-    frame_image = Makie.lift(selected_frame) do frame_index
-        oriented = reverse(
-            permutedims(@view(raw_stack[:, :, frame_index]), (2, 1));
-            dims=2,
-        )
-        oriented .^ 0.55f0
+    # The image
+    frame_image = Makie.lift(frame -> _frame_image(scene, frame), selected_frame)
+    frame_title = Makie.lift(selected_frame) do frame
+        number = source_frames[frame]
+        number == frame && source_frames[end] == n_frames ?
+            "Camera image, frame $frame of $n_frames" :
+            "Camera image, frame $number ($frame of $n_frames)"
     end
-
-    selected_points = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_points[frame_index]
+    frame_counts = Makie.lift(comparison) do (; missed, n_true, n_found, n_extra)
+        has_ground_truth || return "In this frame: $n_found found"
+        "In this frame: $(_plural(n_true, "true molecule")), $(n_true - length(missed)) " *
+            "found, $(length(missed)) missed (×), $n_extra false"
     end
-    selected_point_colors = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_point_colors[frame_index]
-    end
-    frame_title = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        data = frame_track_sets[source]
-        n_points = length(data.frame_points[frame_index])
-        dimer_suffix = isempty(data.frame_dimer_label_texts[frame_index]) ? "" :
-            "  ·  " * join(data.frame_dimer_label_texts[frame_index], ", ")
-        source_name = _set_display_name(data, source)
-        "Source frame $(source_frames[frame_index])  ·  " *
-        "$source_name: $n_points points$dimer_suffix"
-    end
-
     frame_axis = Axis(
-        fig[1, 3];
+        views[1, 2];
         title=frame_title,
+        titlesize=16,
+        subtitle=frame_counts,
+        subtitlesize=14,
         xlabel="x (μm)",
-        ylabel="y (μm, image orientation)",
+        ylabel="y (μm)",
         aspect=DataAspect(),
+        # Fixed room for the tick labels: when it follows the labels, a new size can change
+        # the labels and the labels the size, without end.
+        xticklabelspace=18.0,
+        yticklabelspace=34.0,
         backgroundcolor=RGBf(0.025, 0.027, 0.032),
     )
+    colsize!(views, 1, Auto(1.15))
+    colsize!(views, 2, Auto(1.0))
     image!(
         frame_axis,
         (0.0f0, x_extent),
@@ -320,131 +114,75 @@ function _add_frame_inspector!(
         colorrange=(0.0f0, 1.0f0),
         interpolate=false,
     )
-    frame_point_plot = scatter!(
-        frame_axis,
-        selected_points;
-        color=selected_point_colors,
-        marker=Circle,
-        markerspace=:data,
-        markersize=0.5f0 * pixel_size,
-        strokewidth=0,
-    )
-    selected_dimer_points = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_dimer_points[frame_index]
+    if trail_capacity > 0
+        linesegments!(frame_axis, padded(:trail, 2trail_capacity, hidden);
+            color=padded(:trail_colors, 2trail_capacity, CLEAR), linewidth=1.6)
     end
-    dimer_frame_plot = scatter!(
-        frame_axis,
-        selected_dimer_points;
-        color=RGBAf(0, 0, 0, 0),
-        marker=Circle,
-        markerspace=:data,
-        markersize=1.10f0 * pixel_size,
-        strokecolor=RGBf(1.00, 0.82, 0.12),
-        strokewidth=2.2,
-    )
-    selected_dimer_label_positions = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_dimer_label_positions[frame_index]
+    # Open rings about the size of a spot, so the spot stays visible.
+    ring_style = (; color=CLEAR, marker=Makie.Circle, markerspace=:data)
+    ring_plot = ring_capacity == 0 ? nothing : scatter!(
+        frame_axis, padded(:rings, ring_capacity, hidden);
+        ring_style..., markersize=4.4 * pixel_size,
+        strokecolor=padded(:ring_colors, ring_capacity, CLEAR), strokewidth=1.8)
+    missed_plot = missed_capacity == 0 ? nothing : scatter!(
+        frame_axis, Makie.lift(points -> _padded(points, missed_capacity, hidden), missed);
+        color=MISSED_COLOR, marker=:xcross, markersize=16,
+        strokecolor=RGBf(0, 0, 0), strokewidth=1.5)
+    dimer_points = Makie.lift(selected_frame, state.source) do frame, source
+        frame_track_sets[source].frame_dimer_label_positions[frame]
     end
-    selected_dimer_label_texts = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_dimer_label_texts[frame_index]
+    dimer_labels = Makie.lift(selected_frame, state.source) do frame, source
+        frame_track_sets[source].frame_dimer_label_texts[frame]
     end
-    dimer_frame_label_plot = text!(
-        frame_axis,
-        selected_dimer_label_positions;
-        text=selected_dimer_label_texts,
-        color=RGBf(1.00, 0.84, 0.18),
-        fontsize=16,
-        offset=(8, 8),
-        align=(:left, :bottom),
-        strokecolor=RGBAf(0.02, 0.02, 0.03, 0.82),
-        strokewidth=1.1,
-    )
-    selected_frame_track_points = Makie.lift(
-        selected_frame,
-        selected_track,
-        trajectory_source,
-    ) do frame_index, track_index, source
-        track_index == 0 && return Point2f[]
-        data = frame_track_sets[source]
-        [
-            point
-            for (point, point_track_index) in zip(
-                data.frame_points[frame_index],
-                data.frame_point_track_indices[frame_index],
-            )
-            if point_track_index == track_index
-        ]
+    dimer_capacity = maximum(
+        data -> maximum(length, data.frame_dimer_label_positions; init=0),
+        values(frame_track_sets); init=0)
+    if dimer_capacity > 0
+        positions = Makie.lift(points -> _padded(points, dimer_capacity, hidden), dimer_points)
+        scatter!(frame_axis, positions; ring_style..., markersize=8 * pixel_size,
+            strokecolor=DIMER_COLOR, strokewidth=2.2)
+        text!(frame_axis, positions;
+            text=Makie.lift(labels -> _padded(labels, dimer_capacity, ""), dimer_labels),
+            color=DIMER_COLOR, fontsize=15, offset=(12, -12), align=(:left, :top),
+            strokecolor=RGBf(0, 0, 0), strokewidth=2)
     end
-    selected_frame_track_plot = scatter!(
-        frame_axis,
-        selected_frame_track_points;
-        color=RGBAf(0, 0, 0, 0),
-        marker=Circle,
-        markerspace=:data,
-        markersize=1.05f0 * pixel_size,
-        strokecolor=RGBf(0.98, 0.99, 1.00),
-        strokewidth=2.0,
-    )
-    selected_label_positions = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_label_positions[frame_index]
+    chosen_plot = scatter!(frame_axis, padded(:chosen, 1, hidden); ring_style...,
+        markersize=6 * pixel_size, strokecolor=SELECTED_COLOR, strokewidth=3.5)
+    if ring_capacity > 0
+        label_positions = padded(:rings, ring_capacity, hidden)
+        label_texts = Makie.lift(selected_frame, state.source) do frame, source
+            _padded(frame_track_sets[source].frame_label_texts[frame], ring_capacity, "")
+        end
+        text!(frame_axis, label_positions; text=label_texts, color=TEXT_COLOR,
+            fontsize=13, offset=(9, 9), align=(:left, :bottom),
+            strokecolor=RGBf(0, 0, 0), strokewidth=2, visible=state.names_visible)
     end
-    selected_label_texts = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_label_texts[frame_index]
-    end
-    frame_label_plot = text!(
-        frame_axis,
-        selected_label_positions;
-        text=selected_label_texts,
-        color=RGBf(1.00, 0.68, 0.86),
-        fontsize=17,
-        offset=(7, 7),
-        align=(:left, :bottom),
-        strokecolor=RGBAf(0.02, 0.02, 0.03, 0.95),
-        strokewidth=3,
-        visible=track_ids_active,
-    )
-    xlims!(frame_axis, 0, x_extent)
-    ylims!(frame_axis, 0, y_extent)
+    chosen_label_plot = text!(frame_axis, padded(:chosen, 1, hidden);
+        text=Makie.lift(values -> [values.chosen_label], marks), color=SELECTED_COLOR,
+        fontsize=17, font=:bold, offset=(15, 13), align=(:left, :bottom),
+        strokecolor=RGBf(0, 0, 0), strokewidth=2,
+        visible=Makie.lift(!, state.names_visible))
 
+    # Zooming the image crops the 3D view to the region the image shows. `DataAspect` may
+    # widen the requested limits, so the region is read from `finallimits`.
     function apply_visible_roi!(limits)
         bounds = _xy_bounds(limits, x_extent, y_extent)
         isnothing(bounds) && return nothing
-        x_lower, x_upper, y_lower, y_upper = bounds
-        roi_bounds[] == bounds || (roi_bounds[] = bounds)
-        limits!(
-            ax,
-            x_lower,
-            x_upper,
-            y_lower,
-            y_upper,
-            0.5,
-            n_frames + 0.5,
-        )
+        state.roi_bounds[] == bounds || (state.roi_bounds[] = bounds)
         bounds
     end
-
-    # `DataAspect` may expand the requested target limits. The ROI contract is
-    # the region actually visible in the 2D axis, so synchronize from
-    # `finallimits`, not `targetlimits`.
+    Makie.on(state.clip_box; update=true) do bounds
+        limits!(ax, bounds...)
+        aspect = _box_aspect(bounds[1:4])
+        ax.aspect[] == aspect || (ax.aspect[] = aspect)
+        nothing
+    end
     Makie.on(frame_axis.finallimits) do limits
         apply_visible_roi!(limits)
         nothing
     end
+    xlims!(frame_axis, 0, x_extent)
+    ylims!(frame_axis, 0, y_extent)
     apply_visible_roi!(frame_axis.finallimits[])
 
     function set_roi!(bounds)
@@ -459,303 +197,271 @@ function _add_frame_inspector!(
         apply_visible_roi!(frame_axis.finallimits[])
     end
 
-    pixels_per_frame = nx * ny
-    raw_xyz = scene["raw_xyz"]
-    selected_raw_points = Makie.lift(selected_frame) do frame_index
-        first_index = (frame_index - 1) * pixels_per_frame + 1
-        last_index = frame_index * pixels_per_frame
-        [Point3f(raw_xyz[index, 1], raw_xyz[index, 2], raw_xyz[index, 3])
-         for index in first_index:last_index]
+    # The image plane's outline, and a dot where each track crosses it.
+    outline = Makie.lift(selected_frame, state.roi_bounds) do frame, (x1, x2, y1, y2)
+        z = Float32(frame)
+        Point3f[(x1, y1, z), (x2, y1, z), (x2, y1, z), (x2, y2, z),
+                (x2, y2, z), (x1, y2, z), (x1, y2, z), (x1, y1, z)]
     end
-    selected_raw_colors = Makie.lift(selected_frame) do frame_index
-        first_index = (frame_index - 1) * pixels_per_frame + 1
-        last_index = frame_index * pixels_per_frame
-        [let
-             gray = 0.20f0 + 0.80f0 * value^0.55f0
-             alpha = 0.018f0 + 0.14f0 * value^1.15f0
-             RGBAf(gray, gray, gray, alpha)
-         end for value in @view(raw_values[first_index:last_index])]
+    linesegments!(ax, outline; color=PLANE_COLOR, linewidth=1.6, overdraw=true,
+        clip_planes=Plane3f[], visible=state.plane_visible)
+    crossing_points = Makie.lift(marks, state.clip_box) do values, bounds
+        points = Point3f[(x, y, selected_frame[]) for (x, y) in values.rings]
+        _padded(_clipped_points(points, bounds), ring_capacity, HIDDEN_POINT)
     end
-    highlight_cube = Rect3f(
-        Point3f(-0.5f0, -0.5f0, -0.5f0),
-        Vec3f(1.0f0, 1.0f0, 1.0f0),
-    )
-    meshscatter!(
-        ax,
-        selected_raw_points;
-        marker=highlight_cube,
-        markersize=Vec3f(
-            0.97f0 * pixel_size,
-            0.97f0 * pixel_size,
-            0.88f0,
-        ),
-        color=selected_raw_colors,
-        shading=NoShading,
-        transparency=true,
-        visible=highlight_active,
-    )
-    current_frame_track_points_3d = Makie.lift(
-        selected_frame,
-        roi_bounds,
-        trajectory_source,
-    ) do frame_index, bounds, source
-        # These points use overdraw and deliberately opt out of Axis3 clip
-        # planes so their bright cores remain visible. They therefore need the
-        # same explicit ROI masking as the trajectory line buffers.
-        _clipped_points(
-            frame_track_sets[source].frame_points_3d[frame_index],
-            bounds,
-        )
+    crossing_style = (; transparency=true, overdraw=true, clip_planes=Plane3f[],
+        visible=state.plane_visible)
+    if ring_capacity > 0
+        scatter!(ax, crossing_points; color=padded(:ring_colors, ring_capacity, CLEAR),
+            markersize=6, crossing_style...)
     end
-    selected_track_point_colors_3d = Makie.lift(
-        selected_frame,
-        trajectory_source,
-    ) do frame_index, source
-        frame_track_sets[source].frame_point_colors[frame_index]
+    chosen_3d = Makie.lift(marks, state.clip_box) do values, bounds
+        points = Point3f[(x, y, selected_frame[]) for (x, y) in values.chosen]
+        _padded(_clipped_points(points, bounds), 1, HIDDEN_POINT)
     end
-    current_frame_track_plot_3d = scatter!(
-        ax,
-        current_frame_track_points_3d;
-        color=selected_track_point_colors_3d,
-        markersize=3.2,
-        overdraw=true,
-        clip_planes=Plane3f[],
-        visible=highlight_active,
-    )
-    slab_edges = Makie.lift(selected_frame, roi_bounds) do frame_index, bounds
-        _frame_slab_edges(frame_index, bounds...)
-    end
-    linesegments!(
-        ax,
-        slab_edges;
-        color=RGBAf(0.10, 0.90, 1.00, 0.92),
-        linewidth=1.8,
-        overdraw=true,
-        visible=highlight_active,
-    )
+    scatter!(ax, chosen_3d; color=CLEAR, marker=Makie.Circle, markersize=22,
+        strokecolor=SELECTED_COLOR, strokewidth=3.5, crossing_style...)
+    text!(ax, chosen_3d; text=Makie.lift(values -> [values.chosen_label], marks),
+        color=SELECTED_COLOR, fontsize=17, font=:bold, offset=(15, 13),
+        align=(:left, :bottom), strokecolor=RGBf(0, 0, 0), strokewidth=2,
+        transparency=true, overdraw=true, visible=state.plane_visible)
 
-    # A selected track is redrawn more thickly in its own trajectory color.
-    # Keep every observable geometry buffer at a fixed maximum length so
-    # WGLMakie can update selections and ROI crops without rebuilding buffers.
-    function padded_selected_segments(paths, track_index, bounds, capacity)
-        hidden = Point3f(-1.0f6, -1.0f6, -1.0f6)
-        output = fill(hidden, capacity)
-        (track_index == 0 || track_index > length(paths)) && return output
-        segments = _line_segments(paths[track_index], bounds)
-        copyto!(output, 1, segments, 1, min(length(output), length(segments)))
-        output
+    # The movie: play button, slider with frame numbers, frame counter.
+    movie = Makie.GridLayout(fig[3, 1])
+    function set_frame!(frame)
+        next_frame = clamp(Int(frame), 1, n_frames)
+        selected_frame[] == next_frame || (selected_frame[] = next_frame)
+        next_frame
     end
-
-    function padded_selected_points(paths, track_index, bounds, capacity)
-        hidden = Point3f(-1.0f6, -1.0f6, -1.0f6)
-        output = fill(hidden, capacity)
-        (track_index == 0 || track_index > length(paths)) && return output
-        points = _clipped_points(paths[track_index], bounds)
-        copyto!(output, 1, points, 1, min(length(output), length(points)))
-        output
+    play_serial = Ref(0)
+    function stop!()
+        play_serial[] += 1
+        state.playing[] && (state.playing[] = false)
+        nothing
     end
-
-    continuous_capacity = maximum(
-        data -> maximum(
-            path -> 2 * max(length(path) - 1, 0),
-            data.track_continuous_paths;
-            init=0,
-        ),
-        values(frame_track_sets);
-        init=0,
-    )
-    gap_capacity = maximum(
-        data -> maximum(
-            path -> 2 * max(length(path) - 1, 0),
-            data.track_gap_paths;
-            init=0,
-        ),
-        values(frame_track_sets);
-        init=0,
-    )
-    point_capacity = maximum(
-        data -> maximum(length, data.track_point_paths; init=0),
-        values(frame_track_sets);
-        init=0,
-    )
-    selected_trajectory_plots = Any[]
-    no_clip_planes = Plane3f[]
-    if continuous_capacity > 0
-        selected_continuous_segments = Makie.lift(
-            selected_track,
-            roi_bounds,
-            trajectory_source,
-        ) do track_index, bounds, source
-            padded_selected_segments(
-                frame_track_sets[source].track_continuous_paths,
-                track_index,
-                bounds,
-                continuous_capacity,
-            )
+    function toggle_play!()
+        state.playing[] && return stop!()
+        n_frames > 1 || return nothing
+        play_serial[] += 1
+        serial = play_serial[]
+        state.playing[] = true
+        @async try
+            while serial == play_serial[]
+                sleep(1 / PLAY_FRAMES_PER_SECOND)
+                serial == play_serial[] || break
+                set_frame!(selected_frame[] == n_frames ? 1 : selected_frame[] + 1)
+            end
+        catch error
+            @error "trackview: playing stopped" exception = (error, catch_backtrace())
+            stop!()
         end
-        push!(selected_trajectory_plots, linesegments!(
-            ax,
-            selected_continuous_segments;
-            color=selected_halo_color,
-            linewidth=6.0,
-            transparency=true,
-            overdraw=true,
-            clip_planes=no_clip_planes,
-        ))
-        push!(selected_trajectory_plots, linesegments!(
-            ax,
-            selected_continuous_segments;
-            color=selected_core_color,
-            linewidth=1.6,
-            overdraw=true,
-            clip_planes=no_clip_planes,
-        ))
+        nothing
     end
-    if gap_capacity > 0
-        selected_gap_segments = Makie.lift(
-            selected_track,
-            roi_bounds,
-            trajectory_source,
-        ) do track_index, bounds, source
-            padded_selected_segments(
-                frame_track_sets[source].track_gap_paths,
-                track_index,
-                bounds,
-                gap_capacity,
-            )
-        end
-        push!(selected_trajectory_plots, linesegments!(
-            ax,
-            selected_gap_segments;
-            color=selected_core_color,
-            linewidth=1.6,
-            linestyle=:dash,
-            overdraw=true,
-            clip_planes=no_clip_planes,
-        ))
-    end
-    if point_capacity > 0
-        selected_track_points_3d = Makie.lift(
-            selected_track,
-            roi_bounds,
-            trajectory_source,
-        ) do track_index, bounds, source
-            padded_selected_points(
-                frame_track_sets[source].track_point_paths,
-                track_index,
-                bounds,
-                point_capacity,
-            )
-        end
-        push!(selected_trajectory_plots, scatter!(
-            ax,
-            selected_track_points_3d;
-            color=selected_core_color,
-            markersize=3.2,
-            overdraw=true,
-            clip_planes=no_clip_planes,
-        ))
-    end
+    _button!(movie[1, 1], targets, :play,
+        Makie.lift(playing -> playing ? "Pause" : "▶ Play", state.playing), 74,
+        toggle_play!; active=state.playing)
+    Label(movie[1, 2], "Frame"; fontsize=14)
+    slider_axis = Axis(
+        movie[1, 3];
+        limits=(0.5, n_frames + 0.5, 0.0, 1.0),
+        height=22,
+        backgroundcolor=RGBf(0.025, 0.027, 0.032),
+        xticks=_frame_ticks(source_frames, 1, n_frames; most=11),
+        xticklabelsize=12,
+        xticklabelspace=16.0,
+        xgridvisible=false,
+    )
+    hideydecorations!(slider_axis)
+    hidespines!(slider_axis)
+    lines!(slider_axis, Point2f[(1, 0.5), (n_frames, 0.5)];
+        color=RGBf(0.42, 0.45, 0.50), linewidth=6)
+    scatter!(slider_axis, Makie.lift(frame -> [Point2f(frame, 0.5)], selected_frame);
+        color=RGBf(0.35, 0.85, 1.00), markersize=17,
+        strokecolor=RGBf(0.02, 0.08, 0.10), strokewidth=1.5)
+    Label(movie[1, 4], Makie.lift(selected_frame) do frame
+        "$(source_frames[frame])" *
+        (source_frames[end] == n_frames ? " of $n_frames" : " ($frame of $n_frames)")
+    end; fontsize=16, font=:bold, width=110, halign=:left, justification=:left)
+    colgap!(movie, 12)
 
     function select_frame_at!(position)
         bbox = slider_axis.layoutobservables.computedbbox[]
         extent = widths(bbox)
-        iszero(extent[2]) && return
-        fraction = clamp((position[2] - bbox.origin[2]) / extent[2], 0, 1)
-        # The axis spans 0.5 .. n_frames + 0.5 and frame f is drawn at y = f
-        frame_index = clamp(round(Int, 0.5 + fraction * n_frames), 1, n_frames)
-        selected_frame[] == frame_index || (selected_frame[] = frame_index)
+        iszero(extent[1]) && return nothing
+        fraction = clamp((position[1] - bbox.origin[1]) / extent[1], 0, 1)
+        # The axis spans 0.5 .. n_frames + 0.5 and frame f is drawn at x = f
+        set_frame!(round(Int, 0.5 + fraction * n_frames))
         nothing
     end
 
-    function select_track_at!(position; radius=1.25f0 * pixel_size)
-        data = frame_track_sets[trajectory_source[]]
+    selected_track_text = Makie.lift(
+        selected_track, state.source, state.window, selected_frame, state.notice,
+    ) do track, source, _, _, notice
+        isempty(notice) || return notice
+        data = frame_track_sets[source]
+        track == 0 || track > data.n_tracks ?
+            "To follow one track, click a ring in the image or a line in the 3D view.  " *
+            "Scroll, or drag a box, in the image to zoom both views." :
+            _selected_text(state, frame_track_sets, under, track, source_frames)
+    end
+    Label(
+        fig[4, 1],
+        _wrapped(fig, selected_track_text, 15);
+        color=Makie.lift(track -> track == 0 ? TEXT_COLOR : SELECTED_COLOR, selected_track),
+        fontsize=15,
+        tellwidth=false,
+        halign=:left,
+        justification=:left,
+    )
+
+    function select_track_at!(position; radius=2.5f0 * pixel_size)
+        data = frame_track_sets[state.source[]]
         points = data.frame_points[selected_frame[]]
         indices = data.frame_point_track_indices[selected_frame[]]
-        if isempty(points)
-            selected_track[] = 0
-            return 0
+        track = 0
+        if !isempty(points)
+            distances = [hypot(point[1] - position[1], point[2] - position[2])
+                         for point in points]
+            nearest = argmin(distances)
+            distances[nearest] <= radius && (track = indices[nearest])
         end
-        nearest_point = argmin(eachindex(points)) do point_index
-            point = points[point_index]
-            (point[1] - position[1])^2 + (point[2] - position[2])^2
+        select_track!(track)
+    end
+    # Selecting a track that is not in the current frame moves to its nearest frame.
+    function select_track!(track)
+        if track != 0
+            frames = frame_track_sets[state.source[]].track_frames[track]
+            isempty(frames) || selected_frame[] in frames ||
+                set_frame!(frames[argmin(abs.(frames .- selected_frame[]))])
         end
-        point = points[nearest_point]
-        distance2 =
-            (point[1] - position[1])^2 + (point[2] - position[2])^2
-        track_index = distance2 <= radius^2 ? indices[nearest_point] : 0
-        selected_track[] == track_index || (selected_track[] = track_index)
-        track_index
-    end
-
-    function set_frame!(frame_index)
-        next_frame = clamp(Int(frame_index), 1, n_frames)
-        selected_frame[] == next_frame || (selected_frame[] = next_frame)
-        next_frame
-    end
-
-    function toggle_highlight!()
-        highlight_active[] = !highlight_active[]
-    end
-
-    function toggle_track_ids!()
-        track_ids_active[] = !track_ids_active[]
+        selected_track[] == track || (selected_track[] = track)
+        track
     end
 
     function toggle_trajectory_source!()
-        has_ground_truth || return trajectory_source[]
-        trajectory_source[] = trajectory_source[] === :found ?
-            :ground_truth : :found
-        selected_track[] == 0 || (selected_track[] = 0)
-        trajectory_source[]
+        has_ground_truth || return state.source[]
+        state.source[] = state.source[] === :found ? :ground_truth : :found
     end
 
     function reset_inspector!()
-        selected_frame[] == initial_frame || (selected_frame[] = initial_frame)
-        highlight_active[] || (highlight_active[] = true)
+        stop!()
+        set_frame!(initial_frame)
+        state.near[] == state.windowed || (state.near[] = state.windowed)
+        state.plane_visible[] || (state.plane_visible[] = true)
         selected_track[] == 0 || (selected_track[] = 0)
-        track_ids_active[] && (track_ids_active[] = false)
-        trajectory_source[] === :found || (trajectory_source[] = :found)
-        full_bounds = (0.0f0, x_extent, 0.0f0, y_extent)
-        set_roi!(full_bounds)
+        state.names_visible[] && (state.names_visible[] = false)
+        state.source[] === :found || (state.source[] = :found)
+        mode = isnothing(state.partners) ? :track : :match
+        state.color_mode[] === mode || (state.color_mode[] = mode)
+        set_roi!((0.0f0, x_extent, 0.0f0, y_extent))
         nothing
     end
 
     (;
         slider_axis,
-        highlight_box,
-        highlight_active,
-        id_toggle_box,
-        track_ids_active,
-        source_toggle_box,
-        trajectory_source,
         has_ground_truth,
         frame_axis,
-        frame_point_plot,
-        current_frame_track_plot_3d,
-        dimer_frame_plot,
-        dimer_frame_label_plot,
-        selected_frame_track_plot,
-        frame_label_plot,
+        ring_plot,
+        missed_plot,
+        chosen_plot,
+        chosen_label_plot,
         selected_frame,
         selected_track,
         selected_track_text,
-        selected_points,
+        frame_title,
+        frame_counts,
+        marks,
+        missed,
+        crossing_points,
         frame_track_sets,
-        current_frame_track_points_3d,
-        selected_trajectory_plots,
-        browser_event_count,
-        last_browser_action,
-        backend_health,
-        browser_connection,
-        record_browser_event=record_browser_event!,
         set_frame=set_frame!,
         set_roi=set_roi!,
-        toggle_highlight=toggle_highlight!,
-        toggle_track_ids=toggle_track_ids!,
+        toggle_play=toggle_play!,
+        stop=stop!,
         toggle_trajectory_source=toggle_trajectory_source!,
         select_frame_at=select_frame_at!,
         select_track_at=select_track_at!,
+        select_track=select_track!,
         reset_inspector=reset_inspector!,
     )
+end
+
+# One camera frame as an image, x to the right and y up.
+function _frame_image(scene, frame)
+    n_pixels = scene["nx"] * scene["ny"]
+    pixels = @view(scene["raw_scaled_intensity"][(frame - 1) * n_pixels .+ (1:n_pixels)])
+    rows = reshape(pixels, scene["ny"], scene["nx"])
+    reverse(permutedims(rows, (2, 1)); dims=2) .^ 0.55f0
+end
+
+# Texture coordinates of the plane's corners (0, 0), (1, 0), (1, 1), (0, 1). WGLMakie runs the
+# first along the image's second index (y) and the second backward along its first (x);
+# checked in a browser with an image that has no symmetry.
+const PLANE_UV = ((0, 1), (0, 0), (1, 0), (1, 1))
+
+# The camera image as a plane in the 3D view, at the height of its frame. The height is in
+# the data and not a translation, which WGLMakie would use as the drawing order.
+function _add_image_plane!(ax, scene, state)
+    x_extent, y_extent = state.extent
+    image = Makie.lift(state.frame) do frame
+        [RGBAf(value, value, value, 0.30f0 + 0.50f0 * value)
+         for value in _frame_image(scene, frame)]
+    end
+    corners = ((0, 0), (1, 0), (1, 1), (0, 1))
+    faces = [Makie.GLTriangleFace(1, 2, 3), Makie.GLTriangleFace(1, 3, 4)]
+    uv = [Vec2f(u, v) for (u, v) in PLANE_UV]
+    plane = Makie.lift(state.frame) do frame
+        points = [Point3f(u * x_extent, v * y_extent, frame) for (u, v) in corners]
+        Makie.GeometryBasics.Mesh(points, faces; uv)
+    end
+    mesh!(ax, plane; color=image, shading=NoShading, interpolate=false, transparency=true,
+        visible=state.plane_visible)
+end
+
+# Which true positions have a found position within `gate`, and which found positions are
+# used for one. Pairs are taken nearest first and each position is used once, so where two
+# molecules share one found position the other counts as missed.
+function _answered(truth, found, gate)
+    pairs = [(hypot((f - t)...), i, j) for (i, t) in enumerate(truth)
+             for (j, f) in enumerate(found) if hypot((f - t)...) <= gate]
+    answered, used = falses(length(truth)), falses(length(found))
+    for (_, i, j) in sort!(pairs)
+        answered[i] || used[j] || (answered[i] = used[j] = true)
+    end
+    (answered, used)
+end
+
+# What is known about the followed track, in one line.
+function _selected_text(state, frame_track_sets, under, track, source_frames)
+    source = state.source[]
+    data = frame_track_sets[source]
+    frames = data.track_frames[track]
+    text = "Following $(source === :found ? "found" : "true") track " *
+        "$(data.track_labels[track]) (yellow): "
+    text *= if isempty(frames)
+        "no position in this movie"
+    elseif length(frames) == 1
+        "only in frame $(source_frames[frames[1]])"
+    else
+        "frames $(source_frames[frames[1]]) to $(source_frames[frames[end]])"
+    end
+    lower, upper = state.window[]
+    if !isempty(frames) && (frames[1] < lower || frames[end] > upper)
+        text *= " (3D shows $(source_frames[lower]) to $(source_frames[upper]))"
+    end
+    isempty(frames) || state.frame[] in frames || (text *= ", no position in this frame")
+    if !isnothing(state.partners)
+        other_source = source === :found ? :ground_truth : :found
+        partner = state.partners[source][track]
+        other = source === :found ? "true" : "found"
+        text *= partner == 0 ? ".  Paired with no $other track" :
+            ".  Paired with $other track " *
+            frame_track_sets[other_source].track_labels[partner]
+    end
+    if source === :found && !isnothing(under)
+        text *= ".  " *
+            _under_text(under[track], frame_track_sets[:ground_truth].track_labels,
+                source_frames)
+    end
+    text * ".  Press Esc to stop."
 end

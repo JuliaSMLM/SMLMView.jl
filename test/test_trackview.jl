@@ -41,6 +41,10 @@ catch e
     e isa ArgumentError ? e.msg : rethrow()
 end
 
+# The texts of the key as displayed now.
+key_texts(view) = [Makie.to_value(entry.label) for (_, group) in
+                   view.controls.key.entrygroups[] for entry in group]
+
 # One built view of the default scene, shared by the tests that only read it.
 const VIEW0 = build(example())
 
@@ -52,27 +56,28 @@ const VIEW0 = build(example())
         @test isempty(view.health.failures)
         @test all(values(view.health.checks))
         @test Set(keys(view.health.checks)) == Set([
-            :reset_camera, :top_view, :frame_selection, :highlight_toggle,
-            :track_id_toggle, :trajectory_source_toggle, :trajectory_source_2d_sync,
-            :trajectory_source_3d_sync, :trajectory_source_hitbox, :root_canvas_route,
-            :roi_changes, :roi_3d_sync, :frame_dots_3d_sync, :links_count_in_bounds,
-            :links_alpha, :links_width, :links_toggle, :links_found_source_only,
-            :matched_trajectory_colors, :found_trajectory_colors_unique,
+            :reset_camera, :top_view, :control_hitboxes, :frame_selection,
+            :highlight_toggle, :haze, :track_id_toggle, :trajectory_source_toggle,
+            :trajectory_source_2d_sync, :trajectory_source_3d_sync, :color_mode_toggle,
+            :follow_track, :root_canvas_route, :roi_changes, :roi_3d_sync,
+            :frame_dots_3d_sync, :links_count_in_bounds, :links_alpha, :links_width,
+            :links_toggle, :links_found_source_only, :matched_trajectory_colors,
+            :found_trajectory_colors_unique,
         ])
         @test view.schema == "trackview/1"
         @test isnothing(view.url) && isnothing(view.html)
         @test view.controls.inspector.has_ground_truth
         @test view.versions.julia == VERSION
-        @test occursin("20 checks passed", sprint(show, MIME("text/plain"), view))
+        @test occursin("23 checks passed", sprint(show, MIME("text/plain"), view))
         @test occursin("TrackView", sprint(show, view))
     end
 
     @testset "frame slider: a click selects the frame drawn there" begin
         insp = build(example()).controls.inspector
-        n = Int(insp.slider_axis.limits[][4] - 0.5)  # the axis spans 0.5 .. n + 0.5
+        n = Int(insp.slider_axis.limits[][2] - 0.5)  # the axis spans 0.5 .. n + 0.5
         bb = insp.slider_axis.layoutobservables.computedbbox[]
-        click(y) = insp.select_frame_at(Makie.Point2f(bb.origin[1] + bb.widths[1] / 2,
-                                                      bb.origin[2] + (y - 0.5) / n * bb.widths[2]))
+        click(x) = insp.select_frame_at(Makie.Point2f(bb.origin[1] + (x - 0.5) / n * bb.widths[1],
+                                                      bb.origin[2] + bb.widths[2] / 2))
         hits = [(click(f + d); insp.selected_frame[] == f) for f in 1:n, d in (-0.4, -0.2, 0.0, 0.2, 0.4)]
         @test n == 10
         @test all(hits)
@@ -83,7 +88,8 @@ const VIEW0 = build(example())
     @testset "no truth" begin
         view = build(example(; truth=false))
         @test view.health.passed
-        @test isnothing(view.controls.inspector.source_toggle_box)
+        names = Set(target.name for target in view.controls.targets)
+        @test isdisjoint(names, (:trajectory_source, :color_mode))    # nothing to compare
         @test !view.controls.inspector.has_ground_truth
         @test !any(startswith("trajectory_source")(string(k))
                    for k in keys(view.health.checks))
@@ -97,43 +103,66 @@ const VIEW0 = build(example())
         view = build(example(; dimers=true))
         @test view.health.passed
         @test !isempty(view.controls.dimer_plots)
-        @test occursin("1 reciprocal dimer episode (D1)", view.controls.legend_text[])
+        @test any(contains("dimer"), key_texts(view))
         @test isempty(VIEW0.controls.dimer_plots)
-        @test !occursin("dimer", VIEW0.controls.legend_text[])
+        @test !any(contains("dimer"), key_texts(VIEW0))
         bare = build(example(; dimers=true); frame_inspector=false)
         @test bare.health.passed
         @test isnothing(bare.controls.inspector)
         @test Set(keys(bare.health.checks)) ==
-              Set([:reset_camera, :top_view, :links_count_in_bounds, :links_alpha,
+              Set([:reset_camera, :top_view, :control_hitboxes, :links_count_in_bounds, :links_alpha,
                    :links_width, :links_toggle, :matched_trajectory_colors,
                    :found_trajectory_colors_unique])
     end
 
     @testset "labels" begin
-        @test VIEW0.axis.title[] == "example scene"
-        @test occursin("photons", VIEW0.controls.legend_text[])
+        @test VIEW0.controls.title_text == "example scene"
+        @test VIEW0.controls.raw_text == "camera data; white is 100 photons or more"
+        @test VIEW0.controls.raw_text in key_texts(VIEW0)
         scene = example()
         delete!(scene, "title")
         scene["raw_intensity_unit"] = "counts"
         view = build(scene)
-        @test view.axis.title[] == "Raw intensity and trajectories"
+        @test view.controls.title_text == "Tracks over raw camera data"
+        @test occursin("100 counts", view.controls.raw_text)
         inspector = view.controls.inspector
-        legend = view.controls.legend_text[]
-        @test occursin("3 trajectories, example found (example)", legend)
-        @test occursin("counts", legend) && !occursin("photons", legend)
-        @test !occursin(r"latent|molecul|Cell9"i, legend)
-        @test occursin("example found: ", inspector.frame_axis.title[])
-        @test !occursin("latent", inspector.frame_axis.title[])
-        @test occursin(" points", inspector.frame_axis.title[])
+        @test view.controls.summary_text ==
+              "The tracker found 3 tracks; there are 3 true tracks.  2 of them pair up " *
+              "(within 0.2 μm).  Of the tracker's other 1, 0 follow true molecules " *
+              "(pieces or switches), 1 follow none.  (found by: example found)"
+        @test inspector.frame_title[] == "Camera image, frame 5 of 10"
+        # frame 5: found tracks 1 and 3; true track 1 (track 2 has a gap, the third ended)
+        @test inspector.frame_counts[] ==
+              "In this frame: 1 true molecule, 1 found, 0 missed (×), 1 false"
+        @test occursin("click a ring", inspector.selected_track_text[])
         inspector.selected_track[] = 1
-        @test occursin("T1", inspector.selected_track_text[])
-        @test occursin("matched GT id 101", inspector.selected_track_text[])
+        text = inspector.selected_track_text[]
+        @test occursin("found track T1 ", text) && occursin("frames 1 to 10", text)
+        @test occursin("Paired with true track M1.", text)
+        @test occursin("It lies on M1 (frames 1 to 10).", text)
         inspector.selected_track[] = 3
-        @test occursin("unmatched", inspector.selected_track_text[])
+        text = inspector.selected_track_text[]
+        @test occursin("only in frame 5", text) && occursin("Paired with no true track", text)
+        @test occursin("It lies on no true molecule", text)
+        inspector.selected_track[] = 2
+        @test occursin("no position in this frame", inspector.selected_track_text[])
         inspector.toggle_trajectory_source()
+        @test inspector.selected_track[] == 0          # the other set has other tracks
         inspector.selected_track[] = 1
-        @test occursin("matched found id 1", inspector.selected_track_text[])
-        @test occursin("example truth", inspector.frame_axis.title[])
+        @test occursin("true track M1 ", inspector.selected_track_text[])
+        @test occursin("Paired with found track T1", inspector.selected_track_text[])
+        inspector.selected_track[] = 3
+        @test occursin("Paired with no found track", inspector.selected_track_text[])
+        # nothing written for the programmer, and no private abbreviations
+        for text in (key_texts(view)..., view.controls.summary_text, inspector.frame_counts[])
+            @test !occursin(r"backend|browser|calibrated|q=|\bGT\b|\bMAP\b|FOUND|ROI", text)
+        end
+        # source frame numbers that are not 1:T are shown with the position in the movie
+        scene["source_frames"] = collect(101:110)
+        inspector = build(scene).controls.inspector
+        @test inspector.frame_title[] == "Camera image, frame 105 (5 of 10)"
+        inspector.selected_track[] = 1
+        @test occursin("frames 101 to 110", inspector.selected_track_text[])
     end
 
     @testset "schema declaration" begin
@@ -280,7 +309,7 @@ const VIEW0 = build(example())
         # a valid scene: selecting every track in both sets cannot throw
         inspector = VIEW0.controls.inspector
         for source in (:found, :ground_truth)
-            inspector.trajectory_source[] === source || inspector.toggle_trajectory_source()
+            VIEW0.controls.trajectory_source[] === source || inspector.toggle_trajectory_source()
             for track in 0:3
                 inspector.selected_track[] = track
                 @test inspector.selected_track_text[] isa String
@@ -322,8 +351,8 @@ const VIEW0 = build(example())
         scene["raw_quantile"] = 0.98
         view = build(scene)
         @test view.health.passed
-        @test occursin("brightest 2.0%", view.controls.legend_text[])
-        @test occursin("Threshold 12.3 photons", view.controls.legend_text[])
+        @test view.controls.raw_text ==
+              "camera data: the brightest 2.0%, above 12.3 photons"
 
         # sub_steps = 2: every frame has two model steps, z = (step - 0.5)/2 + 0.5
         base = example()
@@ -483,7 +512,7 @@ const VIEW0 = build(example())
         view = VIEW0
         @test Makie.current_default_theme()[:backgroundcolor][] == before
         @test luminance(before) > 0.5                  # the session default stays light
-        @test luminance(view.axis.titlecolor[]) > 0.3  # the figure is dark: light text
+        @test luminance(view.axis.xlabelcolor[]) > 0.3  # the figure is dark: light text
         @test luminance(view.figure.scene.backgroundcolor[]) < 0.2
     end
 

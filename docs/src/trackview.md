@@ -4,20 +4,50 @@ CurrentModule = SMLMView
 
 # Track viewer
 
-[`trackview`](@ref) shows a single-molecule tracking result as one interactive WGLMakie
-scene: the raw movie as translucent gray voxels in a 3D box (x, y, frame), the
-trajectories drawn through it, and a linked 2D frame inspector. It is the viewer behind
-RJTrack and SoftLinkTrack results.
+[`trackview`](@ref) shows a single-molecule tracking result in one interactive window: on the
+left the tracks through time, a 3D box of x, y and frame with the raw movie as a faint gray
+cloud, and on the right the camera image of one frame with a ring around every position found
+in it. It is the viewer behind RJTrack and SoftLinkTrack results.
 
-- 3D view with rotate, zoom and pan, plus `Top view`, `Reset` and `Links` buttons.
-- Frame slider (or `Up` / `Down`): the selected raw frame is highlighted in 3D.
-- Zooming the 2D frame crops the 3D scene to the same x-y region (the ROI).
-- Click a point in the 2D frame to select its track and redraw it thickly in 3D.
-- `2D track IDs` toggles track labels in the frame.
-- With `ground_truth_tracks` in the scene, a `FOUND` / `GT` switch swaps the displayed
-  track set.
-- With `links` in the scene, the alternative links are drawn with opacity set by their
-  weight.
+## Reading the window
+
+- **The two views** have the same orientation: x to the right, y up in the image and away from
+  the viewer in 3D. The outlined plane in the 3D view is the camera image of the frame shown on
+  the right.
+- **A ring** in the image is a position of a track in this frame, drawn about the size of a spot
+  so that the spot stays visible. The thin line behind it is the track's path over the last 15
+  frames. A bright spot without a ring is one where nothing was found.
+- **The frame**: move with the slider, `Play`, the space bar or the arrow keys.
+- **Following one track**: click its ring in the image or its line in the 3D view. It turns
+  yellow in both views, the others fade, and a line of text says in which frames it exists. A
+  track picked in 3D that is not in the current frame moves the frame to the nearest one it is
+  in. Click an empty place in the image, or press `Esc`, to stop.
+- **Zoom** the image with the scroll wheel or by dragging a box; the 3D view is cropped to the
+  same region. Drag the 3D view to turn it.
+- **3D view controls**: only the frames near the current one, or all of them; the raw camera
+  data off, faint or strong; the image plane; the links the tracker considered and did not use;
+  `Top view`; `Reset all`, which restores everything, zoom and frame included.
+- The key at the bottom lists the marks on the screen.
+
+### When the scene has the true tracks
+
+With `ground_truth_tracks` in the scene the window also says how well the tracks were found.
+
+- **Pairs of whole tracks.** The scene pairs found tracks with true ones
+  (`trajectory_color_matches`, or else `matched_other_ids`). With `Color` set to `by match`, a
+  paired track is blue. A found track without a partner is orange, a true track without one is
+  magenta. The color belongs to the whole track, so it does not change from frame to frame.
+- **An orange ring is not always a wrong position.** A tracker that breaks one true track in two,
+  or switches from one molecule to another, leaves an unpaired track that lies on true molecules
+  all the same. The line under the title counts how many of the unpaired found tracks do so in
+  at least half of their positions, and the text of a followed
+  track names the true tracks it lies on, with the frames spent on each.
+- **Positions in this frame.** A magenta cross marks a true molecule with no found position
+  within the matching gate (`trajectory_color_match_gate`, or two pixels when the scene has
+  none). A found position answers one molecule, so of two molecules that share one, the farther
+  is marked. The text above the image gives the counts. Only positions inside the field count: a
+  molecule just outside it can light up the edge of the image without a mark.
+- `Show` switches both views between the found and the true tracks.
 
 The input is a plain `Dict{String,Any}` of arrays and scalars, the *scene*. Nothing in the
 viewer depends on the tracker that produced it; an exporter in the tracking package writes
@@ -28,7 +58,7 @@ Dict. `trackview` takes the Dict, not a path, so SMLMView carries no file-format
 using SMLMView, JLD2
 scene = load("scene.jld2", "scene")
 view = trackview(scene)                # served in a Ship of Tools REPL, else standalone HTML
-view = trackview(scene; output=:html, html="scene.html")
+view = trackview(scene; output=:html, html="scene.html")     # a still picture
 ```
 
 A small hand-written scene in the schema ships with the package, for trying the viewer and
@@ -100,7 +130,7 @@ resolution WGLMakie draws in, and is a stated non-goal, like sizes.
 | `pixel_size` | `Float64` | pixel size in μm, in [1e-4, 1e3] |
 | `sub_steps` | `Int` | model steps per source frame; `1` when `z` is the frame |
 | `source_frames` | `Vector{Int}` | the source frame numbers, non-empty, for example `collect(1:T)` |
-| `state_source` | `String` | what the shown tracks are, for example `"map"` (shown in the legend) |
+| `state_source` | `String` | what the shown tracks are, for example `"map"` (not shown on the screen) |
 | `raw_xyz` | `Matrix{Float32}`, `(nx*ny*T, 3)` | voxel centers (x, y, frame), see the conventions |
 | `raw_scaled_intensity` | `Vector{Float32}`, length `nx*ny*T` | voxel intensity scaled to `[0, 1]` (finite), same order as `raw_xyz` |
 | `track_x`, `track_y`, `track_z` | `Vector{Vector{Float32}}` | one vector per track: position in μm and z in frames |
@@ -113,7 +143,7 @@ thresholded form (only the brightest voxels) is outside the schema, because the 
 inspector reshapes the voxels into an `nx` x `ny` x `T` stack (the original builder could show
 sparse scenes only in 3D, without the inspector).
 
-How the raw voxels are described in the legend depends on the optional `raw_render_mode`:
+How the key describes the raw camera data depends on the optional `raw_render_mode`:
 
 - `"all_voxels"` needs `raw_normalization_quantile` (`Float64` in [0, 1], for example
   `0.999`) and `raw_normalization_high` (`Float64`, the intensity at that quantile);
@@ -125,16 +155,16 @@ How the raw voxels are described in the legend depends on the optional `raw_rend
 | key | type | meaning |
 |---|---|---|
 | `schema` | `String` | `"trackview/1"`, see the declaration rule |
-| `title` | `String` | 3D axis title (default `"Raw intensity and trajectories"`) |
+| `title` | `String` | title of the window (default `"Tracks over raw camera data"`) |
 | `raw_render_mode` | `String` | `"all_voxels"` or `"thresholded"` (the default), see above |
 | `track_ids` | `Vector{Int}` | id of each track, one per track (default `1:n_tracks`; the default is used everywhere, including `trajectory_color_matches`) |
 | `track_labels` | `Vector{String}` | label of each track (default prefix + index) |
 | `track_label_prefix` | `String` | label prefix, default `"T"` |
-| `track_id_description` | `String` | what `track_ids` are, default `"trajectory id"` |
-| `display_name` | `String` | name of this track set in titles and the legend (default `"found"`, `"ground truth"`) |
-| `matched_other_ids` | `Vector{Int}`, one per track | per track, the id of its match in the other set, `0` for none |
-| `raw_intensity_unit` | `String` | unit in the legend, default `"photons"` |
-| `raw_alpha_min`, `raw_alpha_max` | `Float32` | voxel opacity range, each in `[0, 1]` (defaults `0.0005`, `0.06`) |
+| `track_id_description` | `String` | what `track_ids` are (not shown on the screen) |
+| `display_name` | `String` | name of this track set; that of the found set is shown under the title as "found by" |
+| `matched_other_ids` | `Vector{Int}`, one per track | per track, the id of its match in the other set, `0` for none; used for the pairs when there is no `trajectory_color_matches` |
+| `raw_intensity_unit` | `String` | unit in the key, default `"photons"` |
+| `raw_alpha_min`, `raw_alpha_max` | `Float32` | voxel opacity range at the strong setting, each in `[0, 1]` (defaults `0.0005`, `0.06`); the faint setting is 0.4 of it |
 | `raw_alpha_gamma` | `Float32` | voxel opacity gamma, `> 0` (default `1.15`) |
 | `ground_truth_tracks` | `Dict{String,Any}` | a second track set, see below |
 | `trajectory_color_matches` | `Vector{@NamedTuple{truth_id::Int, estimate_id::Int}}` | shared colors for matched tracks, see below |
@@ -170,7 +200,7 @@ step, `track_fine_frames` holds it and `z = (step - 0.5)/k + 0.5`).
   tracks miss the blobs.
 - **Positions outside the field.** Positions must lie in the box grown by its own size;
   validation rejects anything farther. With the frame inspector (the default) segments are
-  clipped to the ROI in x and y; z is never clipped, and without the inspector nothing is, so
+  clipped to the box the 3D view shows; without the inspector nothing is clipped, so
   a position outside the box is drawn outside it. Drop such positions in the exporter.
 - **Conventions are not checked.** `validate_scene` checks types, ranges, shapes, alignment,
   ids and the color rules, not conventions: the voxel formula, `track_z` against the fine
@@ -187,16 +217,18 @@ step, `track_fine_frames` holds it and `z = (step - 0.5)/k + 0.5`).
 
 `ground_truth_tracks` is a Dict with the same track keys (`track_x`, `track_y`, `track_z`,
 `track_fine_frames`, `track_colors`, and the optional `track_ids`, `track_labels`,
-`track_label_prefix`, `display_name`, `matched_other_ids`). It turns on the `FOUND` / `GT`
-switch. The scene itself is the found set.
+`track_label_prefix`, `display_name`, `matched_other_ids`). It turns on the `Show`
+control, the pairs and the counts. The scene itself is the found set.
 
 ### Color matches
 
 `trajectory_color_matches` is a vector of objects with integer `truth_id` and `estimate_id`
 fields (named tuples; extra fields are dropped), together with
-`trajectory_color_match_gate` (`Float64`, the matching gate in μm, shown in
-the label). It requires `ground_truth_tracks`; `truth_id` is a `ground_truth_tracks` track id
-and `estimate_id` a found track id. Matched tracks must carry the same color in both sets.
+`trajectory_color_match_gate` (`Float64`, the matching gate in μm, shown
+under the title). It requires `ground_truth_tracks`; `truth_id` is a `ground_truth_tracks` track id
+and `estimate_id` a found track id. Matched tracks must carry the same color in both sets;
+the viewer shows these colors, raised to a brightness that is visible on black, with `Color` set
+to `one per track`.
 
 ### Links
 
@@ -210,9 +242,9 @@ as the tracks:
     "on_map" => Vector{Bool})                               # link used by the MAP readout
 ```
 
-One amber segment is drawn per link with `on_map = false` (MAP links lie on the track
-segments, which are already drawn), for the found set only, clipped to the ROI, with a
-`Links` button to hide them.
+One violet segment is drawn per link with `on_map = false` (MAP links lie on the track
+segments, which are already drawn), for the found set only, clipped to what the 3D view shows, with
+the `Unused links` control to hide them.
 
 ### Dimers
 
@@ -221,7 +253,7 @@ needs `dimer_x`, `dimer_y`, `dimer_z` (`Vector{Vector{Float32}}`, one non-empty 
 episode, same convention as tracks), `dimer_fine_frames` (`Vector{Vector{Int}}`) and
 `dimer_labels` (`Vector{String}`), aligned per episode. When there is at least one episode,
 `dimer_track_indices` and `dimer_track_ids` (`n_episodes x 2` `Matrix{Int}`) are required
-too. Dimers may be given for the found set and inside `ground_truth_tracks`. The legend names
+too. Dimers may be given for the found set and inside `ground_truth_tracks`. The key names
 dimers only when the scene has `dimer_*` keys.
 
 ### The declaration rule
@@ -244,7 +276,7 @@ The public, non-exported names of the `SMLMView.TrackViewer` module are `example
 
 ## Link opacity and width
 
-The default mapping is amber with opacity equal to the link weight `w` and width 2. Both are
+The default mapping is violet with opacity equal to the link weight `w` and width 2. Both are
 call-site choices, with no release needed:
 
 ```julia
@@ -260,6 +292,15 @@ a function of `w` giving a per-segment width; a negative or non-finite width thr
 `ArgumentError` (for the function form it names the weight). The control self-test checks the
 drawn colors (`links_alpha`) and widths (`links_width`) against the chosen mapping.
 
+## Size of the window
+
+A served view takes the size of the browser window. The controls need a width of about 1180
+pixels; in a narrower window the ones at the right are cut off.
+
+`frame_window` sets how many frames either side of the current one the 3D view shows at first
+(default 10). `frame_window=nothing` always shows the whole movie, as does a movie of at most
+`2frame_window + 1` frames.
+
 ## Output routes
 
 `output` selects where the view goes; the figure is always built fresh and its control
@@ -271,7 +312,7 @@ self-test runs first (a failed check throws before anything is served or written
 | `:auto` | `:serve` when `Main.ShipToolsRepl` is defined, else `:html` |
 | `:serve` | `Main.ShipToolsRepl.wglshow(figure; open)`; with `open=false` (the default) it is served and shown nowhere until a frontend opens `view.url`, see [Seeing a served view](@ref) |
 | `:server` | a Bonito server on `127.0.0.1:port` (`port` in 1:65535; the next free port when it is taken, and `view.url` names the port used), for a standalone script; prints the URL; `wait(view)` keeps the process serving, `close(view)` stops it |
-| `:html` | standalone HTML at `html`; by default `trackview.html` in a fresh `trackview_*` folder under the temp directory, which persists after Julia exits |
+| `:html` | a still picture of the opening view, as standalone HTML at `html`: the controls need Julia, so nothing in the file can be operated, and the page says so. It is scaled to the browser window; by default `trackview.html` in a fresh `trackview_*` folder under the temp directory, which persists after Julia exits |
 | `:none` | build and self-test only; the returned `TrackView` carries `health` |
 
 ```julia

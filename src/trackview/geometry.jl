@@ -23,10 +23,18 @@ function _track_paths(xs, ys, zs, fine_frames)
     continuous, gaps
 end
 
+# Clips a segment to `bounds`, (x_lower, x_upper, y_lower, y_upper) and optionally
+# (..., z_lower, z_upper). Returns the two ends, or nothing when no part is inside.
 function _clip_segment(first_point, second_point, bounds)
     all(isfinite, first_point) && all(isfinite, second_point) || return nothing
 
     x_lower, x_upper, y_lower, y_upper = bounds
+    if length(bounds) == 6
+        # Clip in z first; the rest is the same x-y clip on the shortened segment.
+        clipped = _clip_segment_z(first_point, second_point, bounds[5], bounds[6])
+        isnothing(clipped) && return nothing
+        first_point, second_point = clipped
+    end
     delta_x = second_point[1] - first_point[1]
     delta_y = second_point[2] - first_point[2]
     lower_fraction = 0.0f0
@@ -66,6 +74,16 @@ function _clip_segment(first_point, second_point, bounds)
     )
 end
 
+function _clip_segment_z(first_point, second_point, z_lower, z_upper)
+    z1, z2 = first_point[3], second_point[3]
+    max(z1, z2) >= z_lower && min(z1, z2) <= z_upper || return nothing
+    at(z) = first_point + (z - z1) / (z2 - z1) * (second_point - first_point)
+    (
+        z_lower <= z1 <= z_upper ? first_point : at(clamp(z1, z_lower, z_upper)),
+        z_lower <= z2 <= z_upper ? second_point : at(clamp(z2, z_lower, z_upper)),
+    )
+end
+
 function _line_segments(points, bounds=nothing)
     # WGLMakie may compact NaN vertices while leaving a separately uploaded
     # per-vertex color buffer unchanged. A finite, degenerate off-screen pair
@@ -102,10 +120,12 @@ end
 function _clipped_points(points, bounds)
     hidden = Point3f(-1.0f6, -1.0f6, -1.0f6)
     x_lower, x_upper, y_lower, y_upper = bounds
+    z_lower, z_upper = length(bounds) == 6 ? bounds[5:6] : (-Inf32, Inf32)
     [
         all(isfinite, point) &&
         x_lower <= point[1] <= x_upper &&
-        y_lower <= point[2] <= y_upper ? point : hidden
+        y_lower <= point[2] <= y_upper &&
+        z_lower <= point[3] <= z_upper ? point : hidden
         for point in points
     ]
 end

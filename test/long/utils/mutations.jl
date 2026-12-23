@@ -188,7 +188,7 @@ function pick_every_track(view, name)
     inspector = view.controls.inspector
     for source in (:found, :ground_truth)
         haskey(inspector.frame_track_sets, source) || continue
-        while inspector.trajectory_source[] !== source
+        while view.controls.trajectory_source[] !== source
             inspector.toggle_trajectory_source()
         end
         for track in 0:inspector.frame_track_sets[source].n_tracks
