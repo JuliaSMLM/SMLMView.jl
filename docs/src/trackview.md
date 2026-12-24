@@ -225,8 +225,8 @@ step, `track_fine_frames` holds it and `z = (step - 0.5)/k + 0.5`).
   not limited by the schema (a stated non-goal); memory and the browser bound them.
 - **Size.** The standalone HTML grows with the voxel count: about 27 MB for 64x64x100 and
   63 MB for 96x96x120. The browser draws every voxel as a translucent cube.
-- **One client.** Two browser clients on one live figure corrupt Makie's shared layout; see
-  the output routes.
+- **One page at a time.** A live view is on one browser page; see
+  [Opening a live view again](@ref).
 
 ### The second track set
 
@@ -344,7 +344,7 @@ default `open=false` it is shown nowhere: the view exists at `view.url` (also pr
 nothing appears on any frontend until one opens that URL. There are two ways to see it:
 
 - `trackview(scene; open=true)` opens it on the attached frontend. Use it only when exactly
-  one frontend is attached: two browser clients on one figure corrupt its layout.
+  one frontend is attached: a view is on one page at a time.
 - Keep `open=false` and open the URL on one chosen frontend from a shell:
   `sot-fe open-url <url> --fe <handle>`.
 
@@ -359,6 +359,18 @@ control self-test result), `schema`, `url`, `html`, `versions` and `server`; `co
 internal state that may change in any release. `trackview(scene; output=:none).health` is the
 supported way to run the control self-test without serving. The figure is built inside
 `with_theme(theme_dark())`, so the session's theme is not changed.
+
+### Opening a live view again
+
+The address of a live view (`:serve`, `:server`) can be opened as often as you like, for as
+long as Julia serves it. Each time the page shows the view as it is then: the frame, the
+followed track, the zoom and the settings of the buttons.
+
+A view is on one page at a time. When you open the address in a second window the view moves
+there; reload the first window to bring it back. With `:server` the first window says that the
+view has moved, and fetching the address without a browser, for example with `curl` to see
+whether it answers, leaves the open page alone. In Ship of Tools the first window keeps its last
+picture, and such a fetch counts as a second window.
 
 ## Reference
 

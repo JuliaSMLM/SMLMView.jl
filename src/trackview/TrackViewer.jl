@@ -16,6 +16,7 @@ include("figure.jl")
 include("inspector.jl")
 include("router.jl")
 include("selftest.jl")
+include("page.jl")
 include("launch.jl")
 
 # Public, not exported. `public` needs Julia 1.11; 1.10 must still parse this file.

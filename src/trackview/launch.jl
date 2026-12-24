@@ -61,31 +61,19 @@ function _repl_module()
     isdefined(Main, :ShipToolsRepl) ? getfield(Main, :ShipToolsRepl) : nothing
 end
 
-function _serve_repl(repl, figure, open)
-    # Fresh figure on every launch: a re-served WGL figure keeps its browser
-    # event route attached to the previous Bonito session. Serve-only is the
-    # default because two browser clients resizing one Bonito Figure corrupt
-    # Makie's shared layout and move painted controls away from their hitboxes.
+function _serve_repl(repl, page, open)
+    # Serve-only is the default: a figure is on one page at a time, so a page that opens on
+    # every frontend would end on the last of them.
     if open
-        Base.invokelatest(repl.wglshow, figure)
+        Base.invokelatest(repl.wglshow, page)
     elseif hasmethod(repl.wglshow, Tuple{Any}, (:open,))
-        Base.invokelatest(repl.wglshow, figure; open=false)
+        Base.invokelatest(repl.wglshow, page; open=false)
     else
         throw(ArgumentError(
             "trackview(; output=:serve) needs Ship of Tools with " *
             "`wglshow(...; open=false)` (PR #103). Restart after updating Ship of " *
             "Tools, or pass open=true only when exactly one frontend is attached.",
         ))
-    end
-end
-
-const PAGE_COLOR = "#09090b"
-
-# A live figure that takes the size of the browser window.
-function _window_app(figure)
-    Bonito.App() do
-        Bonito.DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent);
-            style="position:fixed; inset:0; margin:0; background:$PAGE_COLOR")
     end
 end
 
@@ -135,12 +123,14 @@ with `JLD2.load(path, "scene")`. A fresh figure is built on every call.
     default) the figure is served and shown nowhere: nothing appears on any frontend
     until one opens `url`. Two ways to see it: pass `open=true` when exactly one
     frontend is attached, or open the URL on one chosen frontend with
-    `sot-fe open-url <url> --fe <handle>`. Two clients on one figure corrupt its
-    layout.
+    `sot-fe open-url <url> --fe <handle>`.
   - `:server`: a standalone Bonito server on `127.0.0.1:port` (the next free port
     when `port` is taken; `url` names the port actually used) for a script's own
     process; prints the URL and the `sot-fe open-url` line. `wait(view)` keeps the
     process serving; `close(view)` stops it. Never chosen by `:auto`.
+
+    A live view (`:serve`, `:server`) is on one browser page at a time: a page that opens
+    shows the view as it is then, and the page that had it stops.
   - `:html`: a standalone HTML file at `html`; the path is printed. It is a still picture
     of the opening view: nothing in it can be operated, because the controls run in
     Julia. With `html=nothing` the file is `trackview.html` in a fresh folder under the
@@ -239,11 +229,11 @@ function _trackview(
     html_path = nothing
     server = nothing
     if output === :serve
-        server = _serve_repl(repl, figure, open)
+        server = _serve_repl(repl, LivePage(figure), open)
         url = string(server.url)
         @info "trackview served at $url"
     elseif output === :server
-        server = Bonito.Server(_window_app(figure), "127.0.0.1", Int(port))
+        server = Bonito.Server(Bonito.App(LivePage(figure)), "127.0.0.1", Int(port))
         # Bonito moves to the next free port when `port` is taken.
         url = "http://127.0.0.1:$(server.port)/"
         @info "trackview serving at $url\n  target a frontend: " *
