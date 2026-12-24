@@ -1,5 +1,8 @@
-# Geometry helpers: track paths, segment clipping, fixed-length padded buffers,
-# frame-slab edges, layout hit tests and ROI bounds.
+# Geometry helpers: track paths, segment clipping, fixed-length padded buffers, layout hit
+# tests and bounds.
+
+# Where unused places of a buffer go: far outside every box.
+const HIDDEN_POINT = Point3f(-1.0f6, -1.0f6, -1.0f6)
 
 function _track_paths(xs, ys, zs, fine_frames)
     continuous = Point3f[]
@@ -23,10 +26,16 @@ function _track_paths(xs, ys, zs, fine_frames)
     continuous, gaps
 end
 
-function _clip_segment(first_point, second_point, bounds)
+# Clips a segment to `box`, (x_lower, x_upper, y_lower, y_upper, z_lower, z_upper). Returns
+# the two ends, or nothing when no part is inside.
+function _clip_segment(first_point, second_point, box)
     all(isfinite, first_point) && all(isfinite, second_point) || return nothing
 
-    x_lower, x_upper, y_lower, y_upper = bounds
+    x_lower, x_upper, y_lower, y_upper = box
+    # Clip in z first; the rest is the x-y clip of the shortened segment.
+    clipped = _clip_segment_z(first_point, second_point, box[5], box[6])
+    isnothing(clipped) && return nothing
+    first_point, second_point = clipped
     delta_x = second_point[1] - first_point[1]
     delta_y = second_point[2] - first_point[2]
     lower_fraction = 0.0f0
@@ -66,25 +75,25 @@ function _clip_segment(first_point, second_point, bounds)
     )
 end
 
-function _line_segments(points, bounds=nothing)
-    # WGLMakie may compact NaN vertices while leaving a separately uploaded
-    # per-vertex color buffer unchanged. A finite, degenerate off-screen pair
-    # keeps geometry and colors index-aligned through ROI updates.
-    hidden = Point3f(-1.0f6, -1.0f6, -1.0f6)
-    output = fill(hidden, 2 * max(length(points) - 1, 0))
-    for second_index in 2:length(points)
-        first_point = points[second_index - 1]
-        second_point = points[second_index]
-        clipped = if isnothing(bounds)
-            all(isfinite, first_point) && all(isfinite, second_point) ?
-                (first_point, second_point) : nothing
-        else
-            _clip_segment(first_point, second_point, bounds)
-        end
-        isnothing(clipped) && continue
-        output_index = 2 * (second_index - 2) + 1
-        output[output_index] = clipped[1]
-        output[output_index + 1] = clipped[2]
+function _clip_segment_z(first_point, second_point, z_lower, z_upper)
+    z1, z2 = first_point[3], second_point[3]
+    max(z1, z2) >= z_lower && min(z1, z2) <= z_upper || return nothing
+    at(z) = first_point + (z - z1) / (z2 - z1) * (second_point - first_point)
+    (
+        z_lower <= z1 <= z_upper ? first_point : at(clamp(z1, z_lower, z_upper)),
+        z_lower <= z2 <= z_upper ? second_point : at(clamp(z2, z_lower, z_upper)),
+    )
+end
+
+function _line_segments(points)
+    # WGLMakie may compact NaN vertices while leaving a separately uploaded per-vertex
+    # color buffer unchanged. A finite, degenerate off-screen pair in place of each
+    # separator keeps geometry and colors index-aligned.
+    output = fill(HIDDEN_POINT, 2 * max(length(points) - 1, 0))
+    for index in 2:length(points)
+        first_point, second_point = points[index - 1], points[index]
+        all(isfinite, first_point) && all(isfinite, second_point) || continue
+        output[2index - 3], output[2index - 2] = first_point, second_point
     end
     output
 end
@@ -99,49 +108,24 @@ function _segment_colors(colors)
     output
 end
 
-function _clipped_points(points, bounds)
-    hidden = Point3f(-1.0f6, -1.0f6, -1.0f6)
-    x_lower, x_upper, y_lower, y_upper = bounds
-    [
-        all(isfinite, point) &&
-        x_lower <= point[1] <= x_upper &&
-        y_lower <= point[2] <= y_upper ? point : hidden
-        for point in points
-    ]
+function _inside_box(point, (x_lower, x_upper, y_lower, y_upper, z_lower, z_upper))
+    x_lower <= point[1] <= x_upper && y_lower <= point[2] <= y_upper &&
+        z_lower <= point[3] <= z_upper
+end
+
+_clipped_points(points, box) =
+    [_inside_box(point, box) ? point : HIDDEN_POINT for point in points]
+
+# The corners of an axis's limits as (x, x, y, y, z, z).
+function _box_bounds(limits)
+    lower, upper = minimum(limits), maximum(limits)
+    Float32.((lower[1], upper[1], lower[2], upper[2], lower[3], upper[3]))
 end
 
 function _padded(values, capacity, filler)
     output = fill(filler, capacity)
     copyto!(output, 1, values, 1, min(length(values), capacity))
     output
-end
-
-function _frame_slab_edges(
-    frame_index,
-    x_lower,
-    x_upper,
-    y_lower,
-    y_upper,
-)
-    lower = Float32(frame_index) - 0.46f0
-    upper = Float32(frame_index) + 0.46f0
-    corners = (
-        Point3f(x_lower, y_lower, lower),
-        Point3f(x_upper, y_lower, lower),
-        Point3f(x_upper, y_upper, lower),
-        Point3f(x_lower, y_upper, lower),
-        Point3f(x_lower, y_lower, upper),
-        Point3f(x_upper, y_lower, upper),
-        Point3f(x_upper, y_upper, upper),
-        Point3f(x_lower, y_upper, upper),
-    )
-    edge_indices = (
-        (1, 2), (2, 3), (3, 4), (4, 1),
-        (5, 6), (6, 7), (7, 8), (8, 5),
-        (1, 5), (2, 6), (3, 7), (4, 8),
-    )
-    reduce(vcat, ([corners[first(edge)], corners[last(edge)]]
-                  for edge in edge_indices))
 end
 
 function _inside_layout(position, layout_object)

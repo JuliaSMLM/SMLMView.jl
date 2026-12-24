@@ -50,6 +50,8 @@ Base.show(io::IO, view::TrackView) =
 Base.wait(view::TrackView) = view.server isa Bonito.Server ? wait(view.server) : nothing
 
 function Base.close(view::TrackView)
+    inspector = view.controls.inspector
+    isnothing(inspector) || inspector.stop()
     view.server isa Bonito.Server && close(view.server)
     nothing
 end
@@ -77,11 +79,48 @@ function _serve_repl(repl, figure, open)
     end
 end
 
+const PAGE_COLOR = "#09090b"
+
+# A live figure that takes the size of the browser window.
+function _window_app(figure)
+    Bonito.App() do
+        Bonito.DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent);
+            style="position:fixed; inset:0; margin:0; background:$PAGE_COLOR")
+    end
+end
+
+const STILL_NOTICE = "This is a saved picture: the buttons, the slider and clicks do " *
+    "nothing here. They work in a live view, trackview(scene; output=:server)."
+
+# A saved page has no Julia to lay the figure out again, so the browser scales it down to
+# the width of the window.
+function _still_app(figure)
+    width, height = Int.(widths(figure.scene.viewport[]))
+    Bonito.App() do
+        fit = Bonito.DOM.script("""
+            const fitPage = () => {
+                const page = document.getElementById("trackview-page");
+                const scale = Math.min(1, document.documentElement.clientWidth / $width);
+                page.style.transform = `scale(\${scale})`;
+                page.parentElement.style.height = `\${$height * scale}px`;
+            };
+            window.addEventListener("resize", fitPage);
+            fitPage();
+            """)
+        Bonito.DOM.div(
+            Bonito.DOM.style("body { margin: 0; background: $PAGE_COLOR; }"),
+            # The session may have set another `resize_to`; the picture has a fixed size.
+            Bonito.DOM.div(WGLMakie.WithConfig(figure; resize_to=nothing); id="trackview-page",
+                style="width: $(width)px; height: $(height)px; transform-origin: 0 0"),
+            fit; style="overflow: hidden")
+    end
+end
+
 """
     trackview(scene::AbstractDict; output=:auto, open=false, html=nothing,
               port=9384, link_alpha=identity, link_width=2.0,
-              size=(1640, 920), frame_inspector=true,
-              azimuth=1.22, elevation=0.34) -> TrackView
+              size=(1640, 920), frame_inspector=true, frame_window=:auto,
+              azimuth=-1.22, elevation=0.40) -> TrackView
 
 Build the interactive space-time view of a scene (a `Dict{String,Any}` in the
 `"trackview/1"` schema, see the Track viewer page and
@@ -102,10 +141,11 @@ with `JLD2.load(path, "scene")`. A fresh figure is built on every call.
     when `port` is taken; `url` names the port actually used) for a script's own
     process; prints the URL and the `sot-fe open-url` line. `wait(view)` keeps the
     process serving; `close(view)` stops it. Never chosen by `:auto`.
-  - `:html`: a standalone HTML file at `html`; the path is printed. With
-    `html=nothing` the file is `trackview.html` in a fresh folder under the system
-    temp directory, which is not deleted when Julia exits. The file grows with the
-    voxel count (about 27 MB for 64x64x100).
+  - `:html`: a standalone HTML file at `html`; the path is printed. It is a still picture
+    of the opening view: nothing in it can be operated, because the controls run in
+    Julia. With `html=nothing` the file is `trackview.html` in a fresh folder under the
+    system temp directory, which is not deleted when Julia exits. The file grows with
+    the voxel count (about 27 MB for 64x64x100).
   - `:none`: build and self-test only; returns the view without raising, even when
     the self-test fails, for tests and callers that serve the figure themselves.
 - `open`: for `:serve` only. `true` opens the view on the attached frontend (use it
@@ -118,9 +158,17 @@ with `JLD2.load(path, "scene")`. A fresh figure is built on every call.
   for example `w -> 0.5 + 3w`. A negative or non-finite width, scalar or from the
   function, throws an `ArgumentError` (naming the weight for the function form).
 - `port`: first port tried by `:server`; an integer in 1:65535.
-- `size`: figure size in pixels.
-- `frame_inspector`: add the 2D frame inspector (frame slider, ROI, track pick).
-- `azimuth`, `elevation`: initial 3D view angles.
+- `size`: figure size in pixels. With `:server` the figure takes the size of the browser
+  window instead, as soon as one opens it.
+- `frame_inspector`: add the camera image beside the 3D view, with the frame slider,
+  play button, zoom and track following.
+- `frame_window`: a number opens the 3D view on that many frames either side of the current
+  one, with a control for the whole movie; `nothing` always shows the whole movie. The
+  default `:auto` is 10 for the live views (`:serve`, `:server`) and `nothing` for `:html`
+  and `:none`, whose picture nobody can switch to the other frames. A movie of at most
+  `2frame_window + 1` frames is always shown whole.
+- `azimuth`, `elevation`: initial 3D view angles. At the default, x grows to the right
+  and y away from the viewer, as in the image.
 
 Validation (`validate_scene`) runs first: it converts the scene to its canonical
 types and ranges (for example Float64 positions to Float32), hands that canonical
@@ -144,8 +192,9 @@ function _trackview(
     link_width=2.0,
     size=(1640, 920),
     frame_inspector::Bool=true,
-    azimuth=1.22,
-    elevation=0.34,
+    frame_window::Union{Nothing,Integer,Symbol}=:auto,
+    azimuth=-1.22,
+    elevation=0.40,
 )
     output in (:auto, :serve, :server, :html, :none) || throw(ArgumentError(
         "output must be :auto, :serve, :server, :html or :none, got :$output"))
@@ -154,7 +203,11 @@ function _trackview(
     _check_link_width(link_width)
     1 <= port <= 65535 || throw(ArgumentError(
         "port must be in 1:65535, got $port"))
+    isnothing(frame_window) || frame_window === :auto ||
+        (frame_window isa Integer && frame_window >= 1) || throw(ArgumentError(
+        "frame_window must be at least 1 frame, nothing or :auto, got $(repr(frame_window))"))
     output === :auto && (output = isnothing(repl) ? :html : :serve)
+    frame_window === :auto && (frame_window = output in (:serve, :server) ? 10 : nothing)
     output === :serve && isnothing(repl) && throw(ArgumentError(
         "output=:serve needs Main.ShipToolsRepl (a Ship of Tools REPL); " *
         "use :html or :server elsewhere"))
@@ -167,6 +220,7 @@ function _trackview(
         azimuth,
         elevation,
         frame_inspector,
+        frame_window,
         link_alpha,
         link_width,
     )
@@ -189,8 +243,7 @@ function _trackview(
         url = string(server.url)
         @info "trackview served at $url"
     elseif output === :server
-        app = Bonito.App(() -> figure)
-        server = Bonito.Server(app, "127.0.0.1", Int(port))
+        server = Bonito.Server(_window_app(figure), "127.0.0.1", Int(port))
         # Bonito moves to the next free port when `port` is taken.
         url = "http://127.0.0.1:$(server.port)/"
         @info "trackview serving at $url\n  target a frontend: " *
@@ -200,7 +253,13 @@ function _trackview(
             joinpath(mktempdir(; prefix="trackview_", cleanup=false), "trackview.html") :
             String(html)
         mkpath(dirname(abspath(html_path)))
-        Bonito.export_static(html_path, Bonito.App(() -> figure))
+        # No Julia behind the page: say so on it, and leave the figure as it was after.
+        controls.notice[] = STILL_NOTICE
+        try
+            Bonito.export_static(html_path, _still_app(figure))
+        finally
+            controls.notice[] = ""
+        end
         @info "trackview saved $html_path"
     end
     TrackView(figure, axis, controls, health, schema, url, html_path, versions, server)

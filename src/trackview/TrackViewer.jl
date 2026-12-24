@@ -10,8 +10,12 @@ import Bonito
 include("schema.jl")
 include("geometry.jl")
 include("tracks.jl")
-include("inspector.jl")
+include("style.jl")
+include("controls.jl")
 include("figure.jl")
+include("inspector.jl")
+include("router.jl")
+include("selftest.jl")
 include("launch.jl")
 
 # Public, not exported. `public` needs Julia 1.11; 1.10 must still parse this file.

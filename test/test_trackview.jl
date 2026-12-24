@@ -41,6 +41,36 @@ catch e
     e isa ArgumentError ? e.msg : rethrow()
 end
 
+# The texts of the key as displayed now.
+key_texts(view) = [Makie.to_value(entry.label) for (_, group) in
+                   view.controls.key.entrygroups[] for entry in group]
+
+# The figure position (pixels) at which the 3D view of `view` puts a point.
+function pixel_of(view, point; float=Float64)
+    scene = view.axis.scene
+    clip = Makie.Mat4{float}(scene.camera.projectionview[]) *
+        (Makie.Mat4{float}(scene.transformation.model[]) * Makie.Vec4{float}(point..., 1))
+    (clip[1:2] ./ clip[4] .+ 1) ./ 2 .* Makie.widths(scene.viewport[])
+end
+# The two ends of a line from `a` to `b` in the browser, as WGLMakie draws `plot`: in Float32,
+# and shortened to the clip planes one after the other. Nothing when no part is left.
+function drawn_ends(view, plot, a, b)
+    scene = view.axis.scene
+    model, view_matrix = Makie.Mat4f.((scene.transformation.model[],
+                                       scene.camera.projectionview[]))
+    ends = [model * Makie.Vec4f(point..., 1) for point in (a, b)]
+    for plane in plot.clip_planes[]
+        d1, d2 = (sum(plane.normal .* point[1:3]) - plane.distance for point in ends)
+        d1 < 0 && d2 < 0 && return nothing
+        d1 < 0 && (ends[1] -= d1 * (ends[2] - ends[1]) / (d2 - d1))
+        d2 < 0 && (ends[2] -= d2 * (ends[1] - ends[2]) / (d1 - d2))
+    end
+    map(ends) do point
+        clip = view_matrix * point
+        (clip[1:2] ./ clip[4] .+ 1) ./ 2 .* Makie.widths(scene.viewport[])
+    end
+end
+
 # One built view of the default scene, shared by the tests that only read it.
 const VIEW0 = build(example())
 
@@ -52,27 +82,28 @@ const VIEW0 = build(example())
         @test isempty(view.health.failures)
         @test all(values(view.health.checks))
         @test Set(keys(view.health.checks)) == Set([
-            :reset_camera, :top_view, :frame_selection, :highlight_toggle,
-            :track_id_toggle, :trajectory_source_toggle, :trajectory_source_2d_sync,
-            :trajectory_source_3d_sync, :trajectory_source_hitbox, :root_canvas_route,
-            :roi_changes, :roi_3d_sync, :frame_dots_3d_sync, :links_count_in_bounds,
-            :links_alpha, :links_width, :links_toggle, :links_found_source_only,
-            :matched_trajectory_colors, :found_trajectory_colors_unique,
+            :reset_camera, :top_view, :control_hitboxes, :frame_selection,
+            :highlight_toggle, :haze, :track_id_toggle, :trajectory_source_toggle,
+            :trajectory_source_2d_sync, :trajectory_source_3d_sync, :color_mode_toggle,
+            :follow_track, :root_canvas_route, :roi_changes, :roi_3d_sync,
+            :frame_dots_3d_sync, :links_drawn, :links_alpha, :links_width,
+            :links_toggle, :links_found_source_only, :matched_trajectory_colors,
+            :found_trajectory_colors_unique,
         ])
         @test view.schema == "trackview/1"
         @test isnothing(view.url) && isnothing(view.html)
         @test view.controls.inspector.has_ground_truth
         @test view.versions.julia == VERSION
-        @test occursin("20 checks passed", sprint(show, MIME("text/plain"), view))
+        @test occursin("23 checks passed", sprint(show, MIME("text/plain"), view))
         @test occursin("TrackView", sprint(show, view))
     end
 
     @testset "frame slider: a click selects the frame drawn there" begin
         insp = build(example()).controls.inspector
-        n = Int(insp.slider_axis.limits[][4] - 0.5)  # the axis spans 0.5 .. n + 0.5
+        n = Int(insp.slider_axis.limits[][2] - 0.5)  # the axis spans 0.5 .. n + 0.5
         bb = insp.slider_axis.layoutobservables.computedbbox[]
-        click(y) = insp.select_frame_at(Makie.Point2f(bb.origin[1] + bb.widths[1] / 2,
-                                                      bb.origin[2] + (y - 0.5) / n * bb.widths[2]))
+        click(x) = insp.select_frame_at(Makie.Point2f(bb.origin[1] + (x - 0.5) / n * bb.widths[1],
+                                                      bb.origin[2] + bb.widths[2] / 2))
         hits = [(click(f + d); insp.selected_frame[] == f) for f in 1:n, d in (-0.4, -0.2, 0.0, 0.2, 0.4)]
         @test n == 10
         @test all(hits)
@@ -83,13 +114,14 @@ const VIEW0 = build(example())
     @testset "no truth" begin
         view = build(example(; truth=false))
         @test view.health.passed
-        @test isnothing(view.controls.inspector.source_toggle_box)
+        names = Set(target.name for target in view.controls.targets)
+        @test isdisjoint(names, (:trajectory_source, :color_mode))    # nothing to compare
         @test !view.controls.inspector.has_ground_truth
         @test !any(startswith("trajectory_source")(string(k))
                    for k in keys(view.health.checks))
         @test !haskey(view.health.checks, :matched_trajectory_colors)
         @test all(get(view.health.checks, k, false) for k in
-                  (:links_count_in_bounds, :links_alpha, :links_width, :links_toggle))
+                  (:links_drawn, :links_alpha, :links_width, :links_toggle))
         @test !haskey(view.health.checks, :links_found_source_only)
     end
 
@@ -97,43 +129,66 @@ const VIEW0 = build(example())
         view = build(example(; dimers=true))
         @test view.health.passed
         @test !isempty(view.controls.dimer_plots)
-        @test occursin("1 reciprocal dimer episode (D1)", view.controls.legend_text[])
+        @test any(contains("dimer"), key_texts(view))
         @test isempty(VIEW0.controls.dimer_plots)
-        @test !occursin("dimer", VIEW0.controls.legend_text[])
+        @test !any(contains("dimer"), key_texts(VIEW0))
         bare = build(example(; dimers=true); frame_inspector=false)
         @test bare.health.passed
         @test isnothing(bare.controls.inspector)
         @test Set(keys(bare.health.checks)) ==
-              Set([:reset_camera, :top_view, :links_count_in_bounds, :links_alpha,
+              Set([:reset_camera, :top_view, :control_hitboxes, :links_drawn, :links_alpha,
                    :links_width, :links_toggle, :matched_trajectory_colors,
                    :found_trajectory_colors_unique])
     end
 
     @testset "labels" begin
-        @test VIEW0.axis.title[] == "example scene"
-        @test occursin("photons", VIEW0.controls.legend_text[])
+        @test VIEW0.controls.title_text == "example scene"
+        @test VIEW0.controls.raw_text == "camera data; white is 100 photons or more"
+        @test VIEW0.controls.raw_text in key_texts(VIEW0)
         scene = example()
         delete!(scene, "title")
         scene["raw_intensity_unit"] = "counts"
         view = build(scene)
-        @test view.axis.title[] == "Raw intensity and trajectories"
+        @test view.controls.title_text == "Tracks over raw camera data"
+        @test occursin("100 counts", view.controls.raw_text)
         inspector = view.controls.inspector
-        legend = view.controls.legend_text[]
-        @test occursin("3 trajectories, example found (example)", legend)
-        @test occursin("counts", legend) && !occursin("photons", legend)
-        @test !occursin(r"latent|molecul|Cell9"i, legend)
-        @test occursin("example found: ", inspector.frame_axis.title[])
-        @test !occursin("latent", inspector.frame_axis.title[])
-        @test occursin(" points", inspector.frame_axis.title[])
+        @test view.controls.summary_text ==
+              "The tracker found 3 tracks; there are 3 true tracks.  2 of them pair up " *
+              "(within 0.2 μm).  Of the tracker's other 1, 0 follow true molecules " *
+              "(pieces or switches), 1 follow none.  (found: example found; true: example truth)"
+        @test inspector.frame_title[] == "Camera image, frame 5 of 10"
+        # frame 5: found tracks 1 and 3; true track 1 (track 2 has a gap, the third ended)
+        @test inspector.frame_counts[] ==
+              "In this frame: 1 true molecule, 1 found, 0 missed (×), 1 false"
+        @test occursin("click a ring", inspector.selected_track_text[])
         inspector.selected_track[] = 1
-        @test occursin("T1", inspector.selected_track_text[])
-        @test occursin("matched GT id 101", inspector.selected_track_text[])
+        text = inspector.selected_track_text[]
+        @test occursin("in yellow: found track T1, trajectory id 1, frames 1 to 10", text)
+        @test occursin("Paired with true track M1 (id 101).", text)
+        @test occursin("It lies on M1 (frames 1 to 10).", text)
         inspector.selected_track[] = 3
-        @test occursin("unmatched", inspector.selected_track_text[])
+        text = inspector.selected_track_text[]
+        @test occursin("only in frame 5", text) && occursin("Paired with no true track", text)
+        @test occursin("It lies on no true molecule", text)
+        inspector.selected_track[] = 2
+        @test occursin("no position in this frame", inspector.selected_track_text[])
         inspector.toggle_trajectory_source()
+        @test inspector.selected_track[] == 0          # the other set has other tracks
         inspector.selected_track[] = 1
-        @test occursin("matched found id 1", inspector.selected_track_text[])
-        @test occursin("example truth", inspector.frame_axis.title[])
+        @test occursin("true track M1, trajectory id 101,", inspector.selected_track_text[])
+        @test occursin("Paired with found track T1", inspector.selected_track_text[])
+        inspector.selected_track[] = 3
+        @test occursin("Paired with no found track", inspector.selected_track_text[])
+        # nothing written for the programmer, and no private abbreviations
+        for text in (key_texts(view)..., view.controls.summary_text, inspector.frame_counts[])
+            @test !occursin(r"backend|browser|calibrated|q=|\bGT\b|\bMAP\b|FOUND|ROI", text)
+        end
+        # source frame numbers that are not 1:T are shown with the position in the movie
+        scene["source_frames"] = collect(101:110)
+        inspector = build(scene).controls.inspector
+        @test inspector.frame_title[] == "Camera image, frame 105 (5 of 10)"
+        inspector.selected_track[] = 1
+        @test occursin("frames 101 to 110", inspector.selected_track_text[])
     end
 
     @testset "schema declaration" begin
@@ -280,7 +335,7 @@ const VIEW0 = build(example())
         # a valid scene: selecting every track in both sets cannot throw
         inspector = VIEW0.controls.inspector
         for source in (:found, :ground_truth)
-            inspector.trajectory_source[] === source || inspector.toggle_trajectory_source()
+            VIEW0.controls.trajectory_source[] === source || inspector.toggle_trajectory_source()
             for track in 0:3
                 inspector.selected_track[] = track
                 @test inspector.selected_track_text[] isa String
@@ -322,8 +377,8 @@ const VIEW0 = build(example())
         scene["raw_quantile"] = 0.98
         view = build(scene)
         @test view.health.passed
-        @test occursin("brightest 2.0%", view.controls.legend_text[])
-        @test occursin("Threshold 12.3 photons", view.controls.legend_text[])
+        @test view.controls.raw_text ==
+              "camera data: the brightest 2.0%, above 12.3 photons"
 
         # sub_steps = 2: every frame has two model steps, z = (step - 0.5)/2 + 0.5
         base = example()
@@ -483,7 +538,7 @@ const VIEW0 = build(example())
         view = VIEW0
         @test Makie.current_default_theme()[:backgroundcolor][] == before
         @test luminance(before) > 0.5                  # the session default stays light
-        @test luminance(view.axis.titlecolor[]) > 0.3  # the figure is dark: light text
+        @test luminance(view.axis.xlabelcolor[]) > 0.3  # the figure is dark: light text
         @test luminance(view.figure.scene.backgroundcolor[]) < 0.2
     end
 
@@ -524,13 +579,13 @@ const VIEW0 = build(example())
         @test problems(scene) == ""
         view = build(scene)
         @test view.health.passed
-        drawn = view.controls.links_plot[1][]
+        drawn = drawn_ends(view, view.controls.links_plot, view.controls.links_plot[1][][1:2]...)
         x0, x1 = Float64(Float32(-X)), Float64(Float32(2X))
         y = Float64(Float32(Y / 2))
         z0, z1 = Float64(links["z0"][2]), Float64(links["z1"][2])
         at(x) = (x, y, z0 + (x - x0) / (x1 - x0) * (z1 - z0))
-        for (point, x) in zip(drawn[1:2], (0.0, X))
-            @test all(abs.(Float64.(point) .- collect(at(x))) .<= 1e-6 * X)
+        for (pixel, x) in zip(drawn, (0.0, X))
+            @test all(abs.(pixel .- pixel_of(view, at(x))) .<= 0.05)
         end
     end
 
@@ -567,7 +622,7 @@ const VIEW0 = build(example())
             width, height = X * 10.0^(-3uniform()), Y * 10.0^(-3uniform())
             x_low, y_low = (X - width) * uniform(), (Y - height) * uniform()
             roi = Float32.((x_low, x_low + width, y_low, y_low + height))
-            helper = TrackViewer._clip_segment(a, b, roi)
+            helper = TrackViewer._clip_segment(a, b, (roi..., -Inf32, Inf32))
             expected = reference(Float64.(a), Float64.(b), Float64.(roi))
             extents = (X, Y, Float64(T))
             relative(u, v) = maximum(abs.(Float64.(u) .- v) ./ extents)
@@ -625,8 +680,8 @@ const VIEW0 = build(example())
 
     @testset "zoom floor" begin
         # The promise covers ROI spans of at least 1e-4 of the box per axis (a narrower
-        # zoom exceeds Float32 resolution). At exactly that span a crossing link still draws
-        # its clipped endpoints, matching an independent Float64 clip.
+        # zoom exceeds Float32 resolution). At exactly that span a crossing link is still
+        # drawn to within a pixel of its ends in an independent Float64 clip.
         X, Y = 16 * 0.1, 12 * 0.1
         scene = example()
         links = scene["links"]
@@ -641,7 +696,7 @@ const VIEW0 = build(example())
         roi = Float64.(view.controls.roi_bounds[])
         @test roi[2] - roi[1] >= 1e-4 * X * (1 - 1e-3)
         @test roi[4] - roi[3] >= 1e-4 * Y * (1 - 1e-3)
-        drawn = view.controls.links_plot[1][]
+        drawn = drawn_ends(view, view.controls.links_plot, view.controls.links_plot[1][][1:2]...)
         a = Float64.((Float32(-X), Float32(Y / 2), links["z0"][2]))
         b = Float64.((Float32(2X), Float32(Y / 2), links["z1"][2]))
         # Float64 Liang-Barsky of the (constant-y) link against the ROI in effect
@@ -650,13 +705,9 @@ const VIEW0 = build(example())
         t0 = (roi[1] - a[1]) / (b[1] - a[1])
         t1 = (roi[2] - a[1]) / (b[1] - a[1])
         expected = (a .+ t0 .* (b .- a), a .+ t1 .* (b .- a))
-        span = (roi[2] - roi[1], roi[4] - roi[3])
-        @test drawn[1] != drawn[2]
-        for (point, want) in zip(drawn[1:2], expected)
-            @test abs(Float64(point[1]) - want[1]) <= 1e-3 * span[1]
-            @test abs(Float64(point[2]) - want[2]) <= 1e-3 * span[2]
-            @test abs(Float64(point[3]) - want[3]) <=
-                  1e-3 * span[1] * abs(b[3] - a[3]) / abs(b[1] - a[1]) + 1e-6
+        @test !isnothing(drawn) && hypot((drawn[2] .- drawn[1])...) > 100
+        for (pixel, want) in zip(drawn, expected)
+            @test hypot((pixel .- pixel_of(view, want))...) <= 1
         end
     end
 

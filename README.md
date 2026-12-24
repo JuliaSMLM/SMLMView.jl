@@ -32,14 +32,17 @@ smlmview((ch1, ch2, ch3); names=("DAPI", "GFP", "A647"))
 
 ## Track viewer
 
-`trackview` shows a tracking result as one interactive 3D scene (x, y, frame) of raw voxels and
-trajectories, with a linked 2D frame inspector, ground-truth switch and link-probability layer.
+`trackview` shows a tracking result in one interactive window: the tracks through time in 3D
+(x, y, frame) and the camera image of one frame with a ring around every position found in it.
+Click a track in either view to follow it in both. When the true tracks are known, as in a
+simulation, the window also shows which molecules were found and which were not.
 The input is a plain scene `Dict` (schema `"trackview/1"`, see the documentation page):
 
 ```julia
 using SMLMView
 scene = SMLMView.TrackViewer.example_scene()    # a small hand-written scene
-view = trackview(scene)                         # Ship of Tools REPL: served; else standalone HTML
+view = trackview(scene)                         # Ship of Tools REPL: served; else a still HTML page
+view = trackview(scene; output=:server)         # live, in any Julia session: open view.url
 view = trackview(scene; output=:html, html="scene.html")
 ```
 
