@@ -364,13 +364,15 @@ supported way to run the control self-test without serving. The figure is built 
 
 The address of a live view (`:serve`, `:server`) can be opened as often as you like, for as
 long as Julia serves it. Each time the page shows the view as it is then: the frame, the
-followed track, the zoom and the settings of the buttons.
+followed track, the zoom and the settings of the buttons. A movie that was playing is paused.
 
 A view is on one page at a time. When you open the address in a second window the view moves
 there; reload the first window to bring it back. With `:server` the first window says that the
 view has moved, and fetching the address without a browser, for example with `curl` to see
-whether it answers, leaves the open page alone. In Ship of Tools the first window keeps its last
-picture, and such a fetch counts as a second window.
+whether it answers, leaves the open page alone. When the computer with the first window sleeps or
+has lost its connection, the second window can take about ten seconds to show the view. In Ship
+of Tools the first window keeps its last picture, or stays dark when it was still loading, and
+such a fetch counts as a second window.
 
 ## Reference
 

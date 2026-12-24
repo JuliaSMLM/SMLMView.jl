@@ -17,7 +17,8 @@ const BROWSER = get(ENV, "TEST_BROWSER") do
     isempty(found) ? nothing : first(found)
 end
 
-# As Ship of Tools serves a figure: each page load puts it into a page of its own.
+# As Ship of Tools serves a figure: each page load puts it into a page of its own. (The real
+# one also ends the page before as soon as the address is fetched.)
 module PageRepl
 import WGLMakie
 import WGLMakie.Bonito
@@ -33,29 +34,35 @@ const SEEN = []          # the screens of the pages opened so far
 
 # A browser that draws in software keeps several processors busy. None outlives its test: it
 # ends when its page does not open, and after ten minutes when the test itself was killed.
-const LIMIT = isnothing(Sys.which("timeout")) ? `` : `timeout 600`
+const LIMIT = isnothing(Sys.which("timeout")) ? `` : `timeout -k 10 600`
 
 # Open the address in a new browser and wait until the figure is drawn there.
 function open_page(view)
     screens = view.figure.scene.current_screens
     append!(SEEN, screens)
-    process = run(pipeline(`$LIMIT $BROWSER --headless --no-sandbox --disable-gpu-sandbox
-        --no-first-run --use-angle=swiftshader --enable-unsafe-swiftshader
-        --ignore-gpu-blocklist --user-data-dir=$(mktempdir()) --window-size=1200,760
-        --remote-debugging-port=0 $(view.url)`; stdout=devnull, stderr=devnull); wait=false)
+    # detached: the browser and its helpers are a process group, which `signal` reaches
+    process = run(pipeline(detach(`$LIMIT $BROWSER --headless --no-sandbox
+        --disable-gpu-sandbox --no-first-run --use-angle=swiftshader
+        --enable-unsafe-swiftshader --ignore-gpu-blocklist --user-data-dir=$(mktempdir())
+        --window-size=1200,760 $(view.url)`); stdout=devnull, stderr=devnull); wait=false)
+    group = getpid(process)
     try
-        timedwait(() -> any(!in(SEEN), screens), 90.0; pollint=0.05)
+        timedwait(() -> any(!in(SEEN), screens), 90.0; pollint=0.05) === :ok ||
+            error("the page did not show the figure within 90 s")
         screen = only(filter(!in(SEEN), screens))
         Makie.colorbuffer(screen)                       # returns once the page is drawn
-        (; process, screen, root=Bonito.root_session(screen.session))
+        (; process, group, screen, root=Bonito.root_session(screen.session))
     catch
-        kill(process)
+        signal(group, "KILL")
         rethrow()
     end
 end
 
+signal(group, name) = run(ignorestatus(`kill -s $name -- -$group`))
+
 function close_page(page)
     kill(page.process)
+    timedwait(() -> process_exited(page.process), 10.0) === :ok || signal(page.group, "KILL")
     wait(page.process)
 end
 
@@ -120,7 +127,11 @@ end
                     before = picture(page)
                     close_page(page)
                     @test wait_for_end(page) === :ok
-                    @test same(picture(open_view()), before)
+                    page = open_view()
+                    @test same(picture(page), before)
+                    # nothing of the page that ended is left: a user's own plot can be added
+                    lines!(view.axis, [0, 1], [0, 1], [1, 9]; color=:red, linewidth=8)
+                    @test !same(picture(page), before)
                 end
             end
 
@@ -142,6 +153,30 @@ end
                     @test same(picture(second_page), moved)
                     set_frame!(view, 7)
                     @test !same(picture(second_page), moved)
+                end
+            end
+
+            @testset "the computer with the first window sleeps" begin
+                with_live_view() do view, open_view
+                    page = open_view()
+                    before = picture(page)
+                    signal(page.group, "STOP")
+                    isempty(LIMIT) || run(`kill -s CONT $(page.group)`)  # `timeout` stays awake
+                    # Julia writes to the page until nothing more goes into the line. The
+                    # count is limited: what an ended page cannot take piles up in memory.
+                    writing = @async for _ in 1:60
+                        Bonito.evaljs(page.root, Bonito.js"window.sent = $(rand(UInt8, 10^6))")
+                    end
+                    sleep(5)
+                    @test !istaskdone(writing)
+
+                    second_page = open_view()
+                    @test same(picture(second_page), before)
+                    # the first computer wakes up, and the view stays where it is
+                    signal(page.group, "CONT")
+                    sleep(5)
+                    set_frame!(view, 3)
+                    @test !same(picture(second_page), before)
                 end
             end
         finally

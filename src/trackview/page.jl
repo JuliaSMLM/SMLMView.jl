@@ -22,8 +22,8 @@ is still open, says that the view has moved.
 struct LivePage
     figure::Makie.Figure
     lock::ReentrantLock
-    # The content of the page that has the figure, or nothing.
-    content::Base.RefValue{Any}
+    # The page that has the figure, as (; content, session), or nothing.
+    shown::Base.RefValue{Any}
 end
 
 LivePage(figure::Makie.Figure) = LivePage(figure, ReentrantLock(), Ref{Any}(nothing))
@@ -32,21 +32,30 @@ function Bonito.jsrender(session::Bonito.Session, page::LivePage)
     content = Observable{Any}(Bonito.DOM.div(; style=PAGE_STYLE))
     loaded = Observable(false)
     Makie.on(session, loaded) do _
-        _take_over!(page, content)
+        _take_over!(page, (; content, session))
     end
     Bonito.evaljs(session, Bonito.js"$(loaded).notify(true)")
     Bonito.jsrender(session, Bonito.DOM.div(content))
 end
 
-function _take_over!(page::LivePage, content)
+function _take_over!(page::LivePage, opened)
+    last_shown = page.shown[]
+    last_shown === opened && return
+    # The line of the page before may have gone silent: a laptop asleep, a tunnel lost. A
+    # write to it then waits until the computer gives the line up, which can take many
+    # minutes, and all that follows here waits for that write. So end the line after 5 s.
+    cut = Timer(5) do _
+        isnothing(last_shown) ||
+            close(Bonito.root_session(last_shown.session).connection)
+    end
     @lock page.lock begin
-        before = page.content[]
-        before === content && return
-        page.content[] = content
+        before = page.shown[]
+        page.shown[] = opened
         _clear_browser_state!(page.figure.scene)
-        isnothing(before) || (before[] = Bonito.DOM.div(MOVED_NOTICE;
+        isnothing(before) || (before.content[] = Bonito.DOM.div(MOVED_NOTICE;
             style="$PAGE_STYLE; padding:2em; color:#e4e4e7; font-family:sans-serif"))
-        content[] = Bonito.DOM.div(
+        close(cut)
+        opened.content[] = Bonito.DOM.div(
             WGLMakie.WithConfig(page.figure; resize_to=:parent); style=PAGE_STYLE)
     end
     nothing
@@ -56,14 +65,16 @@ end
 function _clear_browser_state!(scene)
     for screen in filter(screen -> screen isa WGLMakie.Screen, scene.current_screens)
         isnothing(screen.session) || close(screen.session)
-        Makie.events(scene).window_open[] = false
         # That ends the drawing loop of a page that was drawn, and the loop then deletes the
         # browser objects of every plot. Wait for it: later it would delete the new page's.
-        isready(screen.plot_initialized) &&
-            timedwait(() -> !(screen in scene.current_screens), 5.0; pollint=0.01)
+        if isready(screen.plot_initialized) &&
+           timedwait(() -> !(screen in scene.current_screens), 5.0; pollint=0.01) !== :ok
+            @warn "The page that showed this view before has not ended. If the view stands " *
+                "still in the browser, reload the page."
+        end
         close(screen; from_close=true)
-        _forget_screen!(scene, screen)
     end
+    _forget_pages!(scene)
     Makie.for_each_atomic_plot(scene) do plot
         # The letters sent to the page before. Computed again, for a page that has none. (Not
         # needed after WGLMakie 0.13.17, whose development version keeps them with the page.)
@@ -73,8 +84,9 @@ function _clear_browser_state!(scene)
     nothing
 end
 
-# `close(screen)` takes a screen off the root scene only.
-function _forget_screen!(scene, screen)
-    filter!(!=(screen), scene.current_screens)
-    foreach(child -> _forget_screen!(child, screen), scene.children)
+# WGLMakie takes a page that ended off the root scene only. A plot added to a scene that still
+# lists one throws.
+function _forget_pages!(scene)
+    filter!(screen -> !(screen isa WGLMakie.Screen), scene.current_screens)
+    foreach(_forget_pages!, scene.children)
 end

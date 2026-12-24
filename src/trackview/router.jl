@@ -47,7 +47,6 @@ function _connect_events!(fig, ax, controls, render_sets)
     settle_task = Ref{Union{Nothing,Task}}(nothing)    # the latest press's settle task
     last_action = Ref(:none)                           # for the self-test and debugging
     click_origin = Ref{Union{Nothing,Point2f}}(nothing)
-    connected = Ref(false)
 
     function control_at(position)
         index = findfirst(target -> _inside_layout(position, target.box), targets)
@@ -128,30 +127,8 @@ function _connect_events!(fig, ax, controls, render_sets)
         Makie.Consume(true)
     end
 
-    # A Bonito reconnect creates a new browser-side scene. Notify the state again so that
-    # the new scene shows the current view and not the one the figure was built with.
-    function reassert_browser_state!()
-        isnothing(inspector) && return nothing
-        for observable in (state.frame, state.near, state.haze, state.plane_visible,
-                           state.links_visible, state.names_visible, state.color_mode)
-            notify(observable)
-        end
-        ax.azimuth[] = ax.azimuth[]
-        ax.elevation[] = ax.elevation[]
-        nothing
-    end
-
     window_open_observer = Makie.on(root_events.window_open) do is_open
-        connected[] = is_open
-        if is_open
-            @async begin
-                # Let the new scene finish binding its observables first.
-                sleep(0.075)
-                connected[] && reassert_browser_state!()
-            end
-        elseif !isnothing(inspector)
-            inspector.stop()
-        end
+        is_open || isnothing(inspector) || inspector.stop()
         nothing
     end
 
@@ -160,7 +137,6 @@ function _connect_events!(fig, ax, controls, render_sets)
         control_at,
         settle_task,
         last_action,
-        reassert_browser_state=reassert_browser_state!,
         observers=(mousebutton_observer, mouseposition_observer, keyboard_observer,
             window_open_observer),
     )
