@@ -31,18 +31,27 @@ end
 
 const SEEN = []          # the screens of the pages opened so far
 
+# A browser that draws in software keeps several processors busy. None outlives its test: it
+# ends when its page does not open, and after ten minutes when the test itself was killed.
+const LIMIT = isnothing(Sys.which("timeout")) ? `` : `timeout 600`
+
 # Open the address in a new browser and wait until the figure is drawn there.
 function open_page(view)
     screens = view.figure.scene.current_screens
     append!(SEEN, screens)
-    process = run(pipeline(`$BROWSER --headless --no-sandbox --disable-gpu-sandbox
+    process = run(pipeline(`$LIMIT $BROWSER --headless --no-sandbox --disable-gpu-sandbox
         --no-first-run --use-angle=swiftshader --enable-unsafe-swiftshader
         --ignore-gpu-blocklist --user-data-dir=$(mktempdir()) --window-size=1200,760
         --remote-debugging-port=0 $(view.url)`; stdout=devnull, stderr=devnull); wait=false)
-    timedwait(() -> any(!in(SEEN), screens), 90.0; pollint=0.05)
-    screen = only(filter(!in(SEEN), screens))
-    Makie.colorbuffer(screen)                       # returns once the page is drawn
-    (; process, screen, root=Bonito.root_session(screen.session))
+    try
+        timedwait(() -> any(!in(SEEN), screens), 90.0; pollint=0.05)
+        screen = only(filter(!in(SEEN), screens))
+        Makie.colorbuffer(screen)                       # returns once the page is drawn
+        (; process, screen, root=Bonito.root_session(screen.session))
+    catch
+        kill(process)
+        rethrow()
+    end
 end
 
 function close_page(page)
