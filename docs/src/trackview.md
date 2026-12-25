@@ -370,9 +370,10 @@ A view is on one page at a time. When you open the address in a second window th
 there; reload the first window to bring it back. With `:server` the first window says that the
 view has moved, and fetching the address without a browser, for example with `curl` to see
 whether it answers, leaves the open page alone. When the computer with the first window sleeps or
-has lost its connection, the second window can take about ten seconds to show the view. In Ship
-of Tools the first window keeps its last picture, or stays dark when it was still loading, and
-such a fetch counts as a second window.
+has lost its connection, the second window can take about ten seconds to show the view; on Julia
+1.10 it can stay empty until the first computer is back. In Ship of Tools the first window keeps
+its last picture, or stays dark when it was still loading, and such a fetch counts as a second
+window.
 
 ## Reference
 

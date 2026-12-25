@@ -44,6 +44,7 @@ function _take_over!(page::LivePage, opened)
     # The line of the page before may have gone silent: a laptop asleep, a tunnel lost. A
     # write to it then waits until the computer gives the line up, which can take many
     # minutes, and all that follows here waits for that write. So end the line after 5 s.
+    # (Bonito 4, the version for Julia 1.10, answers no request at all while a write waits.)
     cut = Timer(5) do _
         isnothing(last_shown) ||
             close(Bonito.root_session(last_shown.session).connection)
