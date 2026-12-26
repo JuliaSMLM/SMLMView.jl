@@ -646,7 +646,7 @@ const VIEW0 = build(example())
     end
 
     @testset "frame bounds" begin
-        # T = 10: sub_steps * T <= 10^6, fine frames in [1 - kT, 2kT]
+        # T = 10: sub_steps * T <= 10^6, fine frames in [1, kT]
         scene = example(); scene["sub_steps"] = 10^5
         @test TrackViewer.validate_scene(scene) isa Dict
         scene["sub_steps"] = 10^5 + 1
@@ -658,10 +658,39 @@ const VIEW0 = build(example())
         scene = example(; dimers=true); scene["dimer_fine_frames"][1][1] = typemin(Int)
         @test occursin("dimer_fine_frames", problems(scene))
         scene = example()
-        for (frame, ok) in ((-9, true), (20, true), (-10, false), (21, false))
+        for (frame, ok) in ((1, true), (10, true), (0, false), (11, false))
             scene["track_fine_frames"][1][1] = frame
             @test (problems(scene) == "") == ok
         end
+        scene = example()
+        for (z, ok) in ((0.5f0, true), (10.5f0, true), (0.4f0, false), (10.6f0, false))
+            scene["track_z"][1][1] = z
+            @test (problems(scene) == "") == ok
+        end
+
+        # tracks numbered as the camera numbers its frames, here from 6 on: half of them
+        # would be drawn over the wrong images and the rest dropped
+        scene = example()
+        scene["source_frames"] = collect(6:15)
+        for set in (scene, scene["ground_truth_tracks"])
+            set["track_fine_frames"] = [frames .+ 5 for frames in set["track_fine_frames"]]
+        end
+        message = problems(scene)
+        @test occursin("track_fine_frames must lie within [1, 10]", message)
+        @test occursin("count from 1 at the first image", message)
+        @test occursin("ground_truth_tracks: track_fine_frames", message)
+    end
+
+    @testset "positions outside the image are counted in a warning" begin
+        @test_logs min_level=Base.CoreLogging.Warn build(example())
+        # the coordinates of the whole chip over a movie cropped 10 pixels in: x is 1 um too large
+        scene = example()
+        scene["track_x"] = [path .+ 1f0 for path in scene["track_x"]]
+        total = sum(length, scene["track_x"])
+        outside = count(>(1.6f0), reduce(vcat, scene["track_x"]))
+        @test 0 < outside
+        @test_logs((:warn, Regex("^$outside of $total track positions lie outside the image")),
+            min_level=Base.CoreLogging.Warn, build(scene))
     end
 
     @testset "colour rules" begin

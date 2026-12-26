@@ -1,6 +1,6 @@
 # 2D Three-Channel Composite Viewer
 #
-# Tests composite viewer with 3 channels (Cyan + Magenta + Yellow)
+# Tests composite viewer with 3 channels (Red + Green + Blue)
 # Run this in VSCode with the Julia extension's play button
 
 using Pkg
@@ -11,7 +11,7 @@ using SMLMView
 
 # Create test channels with different features
 function make_test_channels(; nrows=256, ncols=256)
-    # Channel 1: Spots in upper-left quadrant (Cyan)
+    # Channel 1: Spots in upper-left quadrant (Red)
     ch1 = zeros(Float64, nrows, ncols)
     for _ in 1:20
         r0, c0 = rand(20:nrows÷2-20), rand(20:ncols÷2-20)
@@ -24,7 +24,7 @@ function make_test_channels(; nrows=256, ncols=256)
         end
     end
 
-    # Channel 2: Spots in lower-right quadrant (Magenta)
+    # Channel 2: Spots in lower-right quadrant (Green)
     ch2 = zeros(Float64, nrows, ncols)
     for _ in 1:20
         r0, c0 = rand(nrows÷2+20:nrows-20), rand(ncols÷2+20:ncols-20)
@@ -37,7 +37,7 @@ function make_test_channels(; nrows=256, ncols=256)
         end
     end
 
-    # Channel 3: Spots in center (overlapping region) (Yellow)
+    # Channel 3: Spots in center (overlapping region) (Blue)
     ch3 = zeros(Float64, nrows, ncols)
     for _ in 1:15
         r0, c0 = rand(nrows÷4:3*nrows÷4), rand(ncols÷4:3*ncols÷4)
@@ -62,8 +62,8 @@ println("Channel sizes: $(size(ch1)), $(size(ch2)), $(size(ch3))")
 v = smlmview((ch1, ch2, ch3); title="3-Channel Composite (2D)")
 println("Viewer launched!")
 
-println("\nColors: Cyan (ch1) + Magenta (ch2) + Yellow (ch3)")
-println("Overlaps: C+M=Blue, C+Y=Green, M+Y=Red, C+M+Y=White")
+println("\nColors: Red (ch1) + Green (ch2) + Blue (ch3)")
+println("Overlaps: R+G=Yellow, R+B=Magenta, G+B=Cyan, R+G+B=White")
 
 println("\nKeyboard shortcuts:")
 println("  1/2/3: Toggle channel visibility")

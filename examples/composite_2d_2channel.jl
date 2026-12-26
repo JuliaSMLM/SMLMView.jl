@@ -50,7 +50,7 @@ v = smlmview((ch1, ch2); title="2-Channel Composite (2D)")
 println("Viewer launched!")
 
 println("\nColors: Cyan (ch1) + Magenta (ch2)")
-println("Overlaps will show: C+M = Blue")
+println("Overlaps will show: C+M = White")
 
 println("\nKeyboard shortcuts:")
 println("  1/2: Toggle channel visibility")

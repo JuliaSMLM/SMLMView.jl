@@ -116,12 +116,14 @@ to the scene:
 
 - **Positions (rule P).** The scene's box is `[0, X] x [0, Y] x [0.5, T + 0.5]` with
   `X = nx*pixel_size`, `Y = ny*pixel_size` and `T = length(source_frames)`. Every position
-  must lie in the box grown by its own size: x in `[-X, 2X]`, y in `[-Y, 2Y]`, z in
-  `[0.5 - T, 2T + 0.5]`; the bounds are converted to Float32 like the values, so a position
+  must have its z in `[0.5, T + 0.5]` and its x and y in the box grown by its own size: x in
+  `[-X, 2X]`, y in `[-Y, 2Y]`; the bounds are converted to Float32 like the values, so a position
   exactly on a bound is accepted. This covers `track_x/y/z` and `dimer_x/y/z` in both track sets, the
   link ends `x0` to `z1`, and the three columns of `raw_xyz`.
 - **Frames (rule F).** `sub_steps * T` is at most 10^6, and every `track_fine_frames` and
-  `dimer_fine_frames` value (both sets) lies in `[1 - kT, 2kT]` with `k = sub_steps`.
+  `dimer_fine_frames` value (both sets) lies in `[1, kT]` with `k = sub_steps`. Frames count from
+  1 at the first image given. The camera's own numbers go in `source_frames` only: for camera
+  frames 51 to 150, `source_frames` is `51:150` and the track frames run from 1 to 100.
 - **Colors (rule C).** With `trajectory_color_matches` present, a matched found track has
   exactly the `track_colors` row of its truth track, and the found `track_colors` rows are
   unique. (The control self-test checks the same two things.)
@@ -213,8 +215,10 @@ step, `track_fine_frames` holds it and `z = (step - 0.5)/k + 0.5`).
   `y_tracker in [0, pixel_size]`). Check your simulator's or tracker's image orientation
   against a track's `y` before trusting the overlay: a single transposition makes the
   tracks miss the blobs.
-- **Positions outside the field.** Positions must lie in the box grown by its own size;
-  validation rejects anything farther. With the frame inspector (the default) segments are
+- **Positions outside the image.** x and y are measured from the corner of the images given. When
+  the movie is a crop of the camera chip, subtract the crop's corner from the positions.
+  `trackview` warns when track positions lie outside the image, and validation rejects those
+  farther out than the image's own size. With the frame inspector (the default) segments are
   clipped to the box the 3D view shows; without the inspector nothing is clipped, so
   a position outside the box is drawn outside it. Drop such positions in the exporter.
 - **Conventions are not checked.** `validate_scene` checks types, ranges, shapes, alignment,

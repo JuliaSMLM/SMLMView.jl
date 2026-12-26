@@ -164,10 +164,29 @@ Validation (`validate_scene`) runs first: it converts the scene to its canonical
 types and ranges (for example Float64 positions to Float32), hands that canonical
 scene to the builder, and throws one `ArgumentError` listing every offending key.
 A failing self-test throws before anything is served or written, naming the failed
-checks (except for `output=:none`).
+checks (except for `output=:none`). Track positions outside the image are drawn there, out of
+sight, and a warning says how many there are.
 """
 function trackview(scene::AbstractDict; kwargs...)
     _trackview(scene, _repl_module(); kwargs...)
+end
+
+# Positions in the coordinates of the whole camera chip pass validation over a cropped movie,
+# and every ring is then off by the crop's corner: say so when some lie outside the image.
+function _warn_outside_image(scene)
+    width = Float32(scene["nx"] * scene["pixel_size"])
+    height = Float32(scene["ny"] * scene["pixel_size"])
+    for (name, set) in (("track", scene),
+                        ("ground_truth_tracks", get(scene, "ground_truth_tracks", nothing)))
+        isnothing(set) && continue
+        total = sum(length, set["track_x"]; init=0)
+        outside = sum(zip(set["track_x"], set["track_y"]); init=0) do (xs, ys)
+            count(((x, y),) -> !(0 <= x <= width && 0 <= y <= height), zip(xs, ys))
+        end
+        outside == 0 || @warn "$outside of $total $name positions lie outside the image " *
+            "(x from 0 to $width μm, y from 0 to $height μm) and are not seen on it. If the " *
+            "movie is a crop of the camera chip, subtract the crop's corner from the positions."
+    end
 end
 
 # `repl` is the Ship of Tools REPL module (or nothing); tests pass a stand-in.
@@ -203,6 +222,7 @@ function _trackview(
         "use :html or :server elsewhere"))
 
     canonical = validate_scene(scene)
+    _warn_outside_image(canonical)
     schema = canonical["schema"]
     figure, axis, controls = build_figure(
         canonical;

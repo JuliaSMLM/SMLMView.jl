@@ -207,18 +207,20 @@ end
 
 # Position and frame rules. The box is B = [0, X] x [0, Y] x [0.5, T + 0.5], the axis
 # limits the builder sets, with X = nx*pixel_size, Y = ny*pixel_size and T the number of
-# frames. Every position must lie in B grown by its own size (x in [-X, 2X], y in
-# [-Y, 2Y], z in [0.5 - T, 2T + 0.5]); every fine frame in [1 - kT, 2kT] with
-# kT = sub_steps*T <= FRAME_LIMIT. Values are checked after conversion, inclusive, with
-# the position bounds converted to Float32 like the values, so a position exactly on a
-# bound is accepted. `box` is nothing, or (; X, Y, T, frames) with frames nothing when
-# sub_steps*T is out of bounds (reported once, in _check_scene!).
+# frames. Every fine frame must lie in [1, kT] with kT = sub_steps*T <= FRAME_LIMIT, and
+# every z in [0.5, T + 0.5]: tracks numbered as the camera numbers its frames would otherwise be
+# drawn over the wrong images. A fit can lie a little outside the image, so x and y must
+# only lie in B grown by its own size (x in [-X, 2X], y in [-Y, 2Y]); trackview warns of
+# those outside B. Values are checked after conversion, inclusive, with the position bounds
+# converted to Float32 like the values, so a position exactly on a bound is accepted. `box`
+# is nothing, or (; X, Y, T, frames) with frames nothing when sub_steps*T is out of bounds
+# (reported once, in _check_scene!).
 const FRAME_LIMIT = 10^6
 
 function _position_bounds(box, axis)
     axis == 1 ? (-box.X, 2box.X) :
     axis == 2 ? (-box.Y, 2box.Y) :
-    (0.5 - box.T, 2box.T + 0.5)
+    (0.5, box.T + 0.5)
 end
 
 function _check_positions!(problems, box, prefix, key, value, axis)
@@ -226,15 +228,16 @@ function _check_positions!(problems, box, prefix, key, value, axis)
     low, high = _position_bounds(box, axis)
     low32, high32 = Float32(low), Float32(high)
     _all_elements(x -> low32 <= x <= high32, value) || push!(problems, prefix *
-        "$key must lie within [$low, $high] (the box grown by its own size)")
+        "$key must lie within [$low, $high] " * (axis == 3 ? "(z is the frame, counted " *
+        "from 1 at the first image)" : "(the box grown by its own size)"))
     nothing
 end
 
 function _check_frames!(problems, box, prefix, key, value)
     (isnothing(box) || isnothing(box.frames) || isnothing(value)) && return nothing
-    low, high = 1 - box.frames, 2 * box.frames
-    _all_elements(x -> low <= x <= high, value) || push!(problems, prefix *
-        "$key must lie within [$low, $high] (the fine frames grown by their own size)")
+    _all_elements(x -> 1 <= x <= box.frames, value) || push!(problems, prefix *
+        "$key must lie within [1, $(box.frames)]: frames count from 1 at the first image, " *
+        "not as the camera numbers them (that is source_frames)")
     nothing
 end
 
@@ -517,8 +520,9 @@ Every key the viewer reads is converted to its canonical type (for example `Int`
 `Float32`, `Vector{Vector{Float32}}`, `Matrix{Float32}`, `String`) and checked for
 finite values, range and alignment: `pixel_size` in [1e-4, 1e3] μm, intensities,
 colours, link weights and quantiles in [0, 1], unique `track_ids` per set, track
-arrays of equal lengths, every position in the scene's box grown by its own size,
-`sub_steps * length(source_frames) <= 10^6` with every fine frame in `[1 - kT, 2kT]`,
+arrays of equal lengths, every x and y in the scene's box grown by its own size, every z in
+`[0.5, T + 0.5]` with `T = length(source_frames)`, `sub_steps * T <= 10^6` with every fine
+frame in `[1, sub_steps * T]` (frames count from 1 at the first image),
 matched and unique track colours when `trajectory_color_matches` is present, and the
 optional parts present (`ground_truth_tracks`,
 `trajectory_color_matches`, `links`, `dimer_*`). Ranges and finiteness apply after

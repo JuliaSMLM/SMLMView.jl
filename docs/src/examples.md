@@ -35,7 +35,7 @@ dapi = rand(512, 512, 20)   # Nuclear stain
 gfp = rand(512, 512, 20)    # Green fluorescent protein
 alexa = rand(512, 512, 20)  # Far-red label
 
-# View as composite (default CMY colors); the names label the status bar's values
+# View as composite (red, green and blue by default); the names label the status bar's values
 v = smlmview((dapi, gfp, alexa); names=("DAPI", "GFP", "Alexa647"))
 
 # Toggle channels with 1/2/3 keys or programmatically
@@ -53,9 +53,9 @@ ch1 = rand(256, 256)
 ch2 = rand(256, 256)
 ch3 = rand(256, 256)
 
-# Use RGB preset instead of default CMY
-colors = CHANNEL_COLOR_PRESETS[:rgb]
-smlmview((ch1, ch2, ch3); colors=colors)
+# Three channels are red, green and blue by default. A preset for two channels: magenta and
+# green, which overlap in white
+smlmview((ch1, ch2); colors=CHANNEL_COLOR_PRESETS[:mgc])
 
 # Or define custom colors, in any form Makie takes as a color
 using WGLMakie: RGB

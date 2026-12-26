@@ -29,4 +29,15 @@ using SMLMView: RGB
         @test rgb[2] == RGB{Float64}(0.0, 1.0, 0.0)  # Green
         @test rgb[3] == RGB{Float64}(0.0, 0.0, 1.0)  # Blue
     end
+
+    @testset "default colors tell every combination of channels apart" begin
+        # one pixel per combination of channels at full signal, drawn by the viewer itself
+        for n_channels in (2, 3)
+            channels = ntuple(n_channels) do channel
+                [Float64((pixel >> (channel - 1)) & 1) for _ in 1:2, pixel in 0:2^n_channels-1]
+            end
+            view = smlmview(channels; show=false)
+            @test length(unique(view.rgb[])) == 2^n_channels
+        end
+    end
 end
