@@ -116,16 +116,18 @@ to the scene:
 
 - **Positions (rule P).** The scene's box is `[0, X] x [0, Y] x [0.5, T + 0.5]` with
   `X = nx*pixel_size`, `Y = ny*pixel_size` and `T = length(source_frames)`. Every position
-  must have its z in `[0.5, T + 0.5]` and its x and y in the box grown by its own size: x in
-  `[-X, 2X]`, y in `[-Y, 2Y]`; the bounds are converted to Float32 like the values, so a position
-  exactly on a bound is accepted. This covers `track_x/y/z` and `dimer_x/y/z` in both track sets, the
-  link ends `x0` to `z1`, and the three columns of `raw_xyz`.
-- **Frames (rule F).** `sub_steps * T` is at most 10^6, and every `track_fine_frames` and
-  `dimer_fine_frames` value (both sets) lies in `[1, kT]` with `k = sub_steps`. Frames count from
-  1 at the first image given. The camera's own numbers go in `source_frames` only: for camera
-  frames 51 to 150 and `sub_steps = 1`, `source_frames` is `51:150` and the track frames run
-  from 1 to 100. The camera's numbers can also fit inside the movie (51 to 95 here):
-  `trackview` warns when no track is there before movie frame `first(source_frames)`.
+  must lie in the box grown by its own size: x in `[-X, 2X]`, y in `[-Y, 2Y]`, z in
+  `[0.5 - T, 2T + 0.5]`; the bounds are converted to Float32 like the values, so a position
+  exactly on a bound is accepted. This covers x and y of tracks and dimers in both track sets and
+  of the link ends, and the three columns of `raw_xyz`. The z of tracks, dimers and links is free
+  (rule F).
+- **Frames (rule F).** `sub_steps * T` is at most 10^6. Track, dimer and link frames count from 1
+  at the first image given, and may go on before and after the movie, as when it is a part of a
+  longer one: `trackview` draws the part in the movie and says in a warning how many track
+  positions are not in it. The camera's own numbers go in `source_frames`. If the tracks carry them
+  too, give the number of the first image: `trackview(scene; first_frame=51)` for camera frames 51
+  to 150. `trackview` suggests this when positions lie outside the movie, and when no track is
+  there before movie frame `first(source_frames)`.
 - **Colors (rule C).** With `trajectory_color_matches` present, a matched found track has
   exactly the `track_colors` row of its truth track, and the found `track_colors` rows are
   unique. (The control self-test checks the same two things.)
@@ -285,9 +287,7 @@ absence of the key is the only fallback: a key that is present must be a string 
 supported version, so `nothing`, a `Symbol` or another version is an error naming the
 supported versions; `validate_scene` lists it together with any other problems in its one
 `ArgumentError`. A new version of the schema will get a new number;
-`"trackview/1"` scenes keep working. One rule became stricter after version 0.1.1: tracks,
-dimers and links that go on before the first image or after the last are refused (rules P and
-F). Leave those positions out when the scene is written.
+`"trackview/1"` scenes keep working.
 
 [`SMLMView.TrackViewer.validate_scene`](@ref) checks the declaration, every key the viewer
 reads with its type, shape and range, and the optional parts before anything is built, and

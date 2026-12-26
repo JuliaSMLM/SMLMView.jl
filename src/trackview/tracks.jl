@@ -1,6 +1,56 @@
 # Track sets (found / ground truth): render data for the 3D layers, per-frame
 # data for the 2D inspector, and dimer episodes.
 
+# The part of a canonical scene that lies in the movie, and how many of its track positions
+# do not, of how many. `first_frame` is the number that tracks, dimers and links give the first
+# image; here it becomes 1. A track outside the movie stays, without positions, so that the
+# arrays with one entry per track stay aligned; dimer episodes and links outside go.
+function _movie_part(scene, first_frame)
+    n_frames, sub_steps = length(scene["source_frames"]), scene["sub_steps"]
+    shift = Int(first_frame) - 1
+    in_movie(z) = 0.5f0 <= z <= n_frames + 0.5f0
+    total = outside = 0
+    function part(set)
+        set = copy(set)
+        for kind in ("track", "dimer")
+            haskey(set, kind * "_fine_frames") || continue
+            frames = [path .- sub_steps * shift for path in set[kind * "_fine_frames"]]
+            zs = [path .- Float32(shift) for path in set[kind * "_z"]]
+            kept = [findall(((frame, z),) -> 1 <= frame <= sub_steps * n_frames && in_movie(z),
+                        collect(zip(path...))) for path in zip(frames, zs)]
+            if kind == "track"
+                total += sum(length, frames; init=0)
+                outside += sum(length, frames; init=0) - sum(length, kept; init=0)
+            end
+            entries = kind == "track" ? eachindex(kept) : findall(!isempty, kept)
+            for (key, paths) in ("_fine_frames" => frames, "_z" => zs,
+                                 "_x" => set[kind * "_x"], "_y" => set[kind * "_y"])
+                set[kind * key] = [paths[entry][kept[entry]] for entry in entries]
+            end
+            kind == "dimer" || continue
+            set["dimer_labels"] = set["dimer_labels"][entries]
+            for key in ("dimer_track_indices", "dimer_track_ids")
+                haskey(set, key) && (set[key] = set[key][entries, :])
+            end
+        end
+        set
+    end
+    result = part(scene)
+    haskey(scene, "ground_truth_tracks") &&
+        (result["ground_truth_tracks"] = part(scene["ground_truth_tracks"]))
+    if haskey(scene, "links")
+        links = result["links"] = copy(scene["links"])
+        links["z0"], links["z1"] = links["z0"] .- Float32(shift), links["z1"] .- Float32(shift)
+        near(z) = 0.5f0 - n_frames <= z <= 2.0f0 * n_frames + 0.5f0
+        kept = findall(((a, b),) -> (in_movie(a) || in_movie(b)) && near(a) && near(b),
+            collect(zip(links["z0"], links["z1"])))
+        for spec in LINK_SPECS
+            links[spec.key] = links[spec.key][kept]
+        end
+    end
+    (; scene=result, outside, total)
+end
+
 function _dimer_data(scene)
     xs = get(scene, "dimer_x", Vector{Vector{Float32}}())
     ys = get(scene, "dimer_y", Vector{Vector{Float32}}())

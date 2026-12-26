@@ -108,7 +108,7 @@ end
     trackview(scene::AbstractDict; output=:auto, open=false, html=nothing,
               port=9384, link_alpha=identity, link_width=2.0,
               size=(1640, 920), frame_inspector=true, frame_window=:auto,
-              azimuth=-1.22, elevation=0.40) -> TrackView
+              azimuth=-1.22, elevation=0.40, first_frame=1) -> TrackView
 
 Build the interactive space-time view of a scene (a `Dict{String,Any}` in the
 `"trackview/1"` schema, see the Track viewer page and
@@ -159,14 +159,19 @@ with `JLD2.load(path, "scene")`. A fresh figure is built on every call.
   `2frame_window + 1` frames is always shown whole.
 - `azimuth`, `elevation`: initial 3D view angles. At the default, x grows to the right
   and y away from the viewer, as in the image.
+- `first_frame`: the number that the tracks, dimers and links of the scene give the first
+  image, 1 unless they carry the camera's frame numbers. For a movie of camera frames 51 to
+  150 whose tracks are numbered 51 to 150, `first_frame=51`.
+
+Tracks may go on before the first image and after the last, as when the movie is a part of a
+longer one: the part in the movie is drawn, and a warning says how many positions are not.
 
 Validation (`validate_scene`) runs first: it converts the scene to its canonical
 types and ranges (for example Float64 positions to Float32), hands that canonical
 scene to the builder, and throws one `ArgumentError` listing every offending key.
 A failing self-test throws before anything is served or written, naming the failed
-checks (except for `output=:none`). Two mistakes a scene can hold are only warned about,
-because a correct scene can look the same: track positions outside the image, and track frames
-that look like the camera's frame numbers.
+checks (except for `output=:none`). Warnings also say when track positions lie outside the
+image and when the track frames look like the camera's numbers.
 """
 function trackview(scene::AbstractDict; kwargs...)
     _trackview(scene, _repl_module(); kwargs...)
@@ -190,22 +195,26 @@ function _warn_outside_image(scene)
     end
 end
 
-# Track frames count from 1 at the first image. The camera's own numbers are refused when they
-# run past the movie; when they all fit, the only sign is that no track is there before the
-# camera's first number.
-function _warn_camera_frames(scene)
-    first_number = first(scene["source_frames"])
-    first_number > 1 || return nothing
-    sub_steps = get(scene, "sub_steps", 1)
-    for (name, set) in (("track", scene),
-                        ("ground_truth_tracks", get(scene, "ground_truth_tracks", nothing)))
-        isnothing(set) && continue
-        earliest = minimum(minimum(frames; init=typemax(Int))
-                           for frames in set["track_fine_frames"]; init=typemax(Int))
-        earliest == typemax(Int) || fld(earliest - 1, sub_steps) + 1 < first_number ||
-            @warn "No $name position lies in the first $(first_number - 1) images, and the " *
-            "camera numbers this movie from $first_number on. If the track frames are the " *
-            "camera's numbers, subtract $(first_number - 1): they count from 1 at the first image."
+# Say how many track positions lie outside the movie, which is ordinary when it is a part of a
+# longer one, and also what tracks numbered by the camera look like. When the camera's numbers
+# all fit inside the movie, the only sign is that no track is there before the first of them.
+function _warn_frames(scene, outside, total, first_frame)
+    n_frames, first_number = length(scene["source_frames"]), first(scene["source_frames"])
+    if outside > 0
+        offset = first_frame != 1 ? "" :
+            "; if the track frames are the camera's numbers, give the number of the first " *
+            "image" * (first_number > 1 ? ": trackview(scene; first_frame=$first_number)" :
+                       ", as in trackview(scene; first_frame=51)")
+        @warn "$outside of $total track positions lie before or after the $n_frames images of " *
+              "the movie and are not drawn$offset."
+    elseif first_frame == 1 < first_number
+        sets = (scene, get(scene, "ground_truth_tracks", Dict("track_fine_frames" => [])))
+        frames = Iterators.flatten(Iterators.flatten(set["track_fine_frames"] for set in sets))
+        earliest = minimum(frames; init=typemax(Int))
+        earliest == typemax(Int) || fld(earliest - 1, scene["sub_steps"]) + 1 < first_number ||
+            @warn "No track position lies in the first $(first_number - 1) images; if the " *
+                "track frames are the camera's numbers, as source_frames are, give the number " *
+                "of the first image: trackview(scene; first_frame=$first_number)."
     end
 end
 
@@ -224,6 +233,7 @@ function _trackview(
     frame_window::Union{Nothing,Integer,Symbol}=:auto,
     azimuth=-1.22,
     elevation=0.40,
+    first_frame::Integer=1,
 )
     output in (:auto, :serve, :server, :html, :none) || throw(ArgumentError(
         "output must be :auto, :serve, :server, :html or :none, got :$output"))
@@ -241,9 +251,9 @@ function _trackview(
         "output=:serve needs Main.ShipToolsRepl (a Ship of Tools REPL); " *
         "use :html or :server elsewhere"))
 
-    canonical = validate_scene(scene)
+    canonical, outside, total = _movie_part(validate_scene(scene), first_frame)
+    _warn_frames(canonical, outside, total, first_frame)
     _warn_outside_image(canonical)
-    _warn_camera_frames(canonical)
     schema = canonical["schema"]
     figure, axis, controls = build_figure(
         canonical;
