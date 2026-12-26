@@ -681,6 +681,18 @@ const VIEW0 = build(example())
         @test occursin("ground_truth_tracks: track_fine_frames", message)
     end
 
+    @testset "camera frame numbers that fit inside the movie give a warning" begin
+        warn = Base.CoreLogging.Warn
+        scene = example()                       # its tracks start at movie frame 1
+        scene["source_frames"] = collect(3:12)
+        @test_logs min_level=warn build(scene)
+        for set in (scene, scene["ground_truth_tracks"])
+            set["track_fine_frames"] = [max.(frames, 3) for frames in set["track_fine_frames"]]
+        end
+        @test_logs((:warn, r"^No track position lies in the first 2 images.*subtract 2"),
+            (:warn, r"^No ground_truth_tracks position"), min_level=warn, build(scene))
+    end
+
     @testset "positions outside the image are counted in a warning" begin
         @test_logs min_level=Base.CoreLogging.Warn build(example())
         # the coordinates of the whole chip over a movie cropped 10 pixels in: x is 1 um too large

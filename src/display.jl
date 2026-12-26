@@ -11,8 +11,8 @@ const _bonito_configured = Ref(false)
 Configure WGLMakie and Bonito server for display. Call once per Julia session.
 Automatically called on first `smlmview()` if not already configured.
 
-The page is served at `http://localhost:port`. When `port` is taken, for example by a second
-Julia session, the server takes the next free one and the browser is sent there.
+Starts the server of the page, at `http://localhost:port`. When `port` is taken, for example by
+a second Julia session, the server takes the next free one and the browser is sent there.
 """
 function configure_display!(; port::Int=DEFAULT_PORT)
     if _bonito_configured[]
@@ -23,11 +23,17 @@ function configure_display!(; port::Int=DEFAULT_PORT)
     # Ensure WGLMakie is the active backend
     WGLMakie.activate!()
 
-    # No proxy_url: it would fix the port in every address of the page, also when the server
-    # had to take another one, and the browser would open the other session's picture.
-    Bonito.configure_server!(listen_port=port, listen_url="127.0.0.1")
+    # The addresses in the page name localhost and the port, so the port must be the one the
+    # server got, which is known once it runs: with the port asked for, a second session's
+    # browser opens the first session's picture. Without proxy_url Bonito would take an address
+    # from the environment (Jupyter, JULIA_WEBIO_BASEURL and others).
+    serve_at(port) = Bonito.configure_server!(listen_port=port, listen_url="127.0.0.1",
+        proxy_url="http://localhost:$port")
+    serve_at(port)
+    got = Bonito.get_server().port
+    serve_at(got)
     _bonito_configured[] = true
-    @info "SMLMView display configured on port $port (the next free one if it is taken)"
+    @info "SMLMView display configured on port $got"
     return nothing
 end
 

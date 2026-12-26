@@ -164,8 +164,9 @@ Validation (`validate_scene`) runs first: it converts the scene to its canonical
 types and ranges (for example Float64 positions to Float32), hands that canonical
 scene to the builder, and throws one `ArgumentError` listing every offending key.
 A failing self-test throws before anything is served or written, naming the failed
-checks (except for `output=:none`). Track positions outside the image are drawn there, out of
-sight, and a warning says how many there are.
+checks (except for `output=:none`). Two mistakes a scene can hold are only warned about,
+because a correct scene can look the same: track positions outside the image, and track frames
+that look like the camera's frame numbers.
 """
 function trackview(scene::AbstractDict; kwargs...)
     _trackview(scene, _repl_module(); kwargs...)
@@ -186,6 +187,25 @@ function _warn_outside_image(scene)
         outside == 0 || @warn "$outside of $total $name positions lie outside the image " *
             "(x from 0 to $width μm, y from 0 to $height μm) and are not seen on it. If the " *
             "movie is a crop of the camera chip, subtract the crop's corner from the positions."
+    end
+end
+
+# Track frames count from 1 at the first image. The camera's own numbers are refused when they
+# run past the movie; when they all fit, the only sign is that no track is there before the
+# camera's first number.
+function _warn_camera_frames(scene)
+    first_number = first(scene["source_frames"])
+    first_number > 1 || return nothing
+    sub_steps = get(scene, "sub_steps", 1)
+    for (name, set) in (("track", scene),
+                        ("ground_truth_tracks", get(scene, "ground_truth_tracks", nothing)))
+        isnothing(set) && continue
+        earliest = minimum(minimum(frames; init=typemax(Int))
+                           for frames in set["track_fine_frames"]; init=typemax(Int))
+        earliest == typemax(Int) || fld(earliest - 1, sub_steps) + 1 < first_number ||
+            @warn "No $name position lies in the first $(first_number - 1) images, and the " *
+            "camera numbers this movie from $first_number on. If the track frames are the " *
+            "camera's numbers, subtract $(first_number - 1): they count from 1 at the first image."
     end
 end
 
@@ -223,6 +243,7 @@ function _trackview(
 
     canonical = validate_scene(scene)
     _warn_outside_image(canonical)
+    _warn_camera_frames(canonical)
     schema = canonical["schema"]
     figure, axis, controls = build_figure(
         canonical;

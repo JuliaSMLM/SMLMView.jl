@@ -123,7 +123,9 @@ to the scene:
 - **Frames (rule F).** `sub_steps * T` is at most 10^6, and every `track_fine_frames` and
   `dimer_fine_frames` value (both sets) lies in `[1, kT]` with `k = sub_steps`. Frames count from
   1 at the first image given. The camera's own numbers go in `source_frames` only: for camera
-  frames 51 to 150, `source_frames` is `51:150` and the track frames run from 1 to 100.
+  frames 51 to 150 and `sub_steps = 1`, `source_frames` is `51:150` and the track frames run
+  from 1 to 100. The camera's numbers can also fit inside the movie (51 to 95 here):
+  `trackview` warns when no track is there before movie frame `first(source_frames)`.
 - **Colors (rule C).** With `trajectory_color_matches` present, a matched found track has
   exactly the `track_colors` row of its truth track, and the found `track_colors` rows are
   unique. (The control self-test checks the same two things.)
@@ -283,7 +285,9 @@ absence of the key is the only fallback: a key that is present must be a string 
 supported version, so `nothing`, a `Symbol` or another version is an error naming the
 supported versions; `validate_scene` lists it together with any other problems in its one
 `ArgumentError`. A new version of the schema will get a new number;
-`"trackview/1"` scenes keep working.
+`"trackview/1"` scenes keep working. One rule became stricter after version 0.1.1: tracks,
+dimers and links that go on before the first image or after the last are refused (rules P and
+F). Leave those positions out when the scene is written.
 
 [`SMLMView.TrackViewer.validate_scene`](@ref) checks the declaration, every key the viewer
 reads with its type, shape and range, and the optional parts before anything is built, and

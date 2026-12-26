@@ -229,7 +229,8 @@ function _check_positions!(problems, box, prefix, key, value, axis)
     low32, high32 = Float32(low), Float32(high)
     _all_elements(x -> low32 <= x <= high32, value) || push!(problems, prefix *
         "$key must lie within [$low, $high] " * (axis == 3 ? "(z is the frame, counted " *
-        "from 1 at the first image)" : "(the box grown by its own size)"))
+        "from 1 at the first image)" : "(the box grown by its own size). It is measured from " *
+        "the corner of the images given: for a crop, subtract the crop's corner"))
     nothing
 end
 
@@ -237,7 +238,8 @@ function _check_frames!(problems, box, prefix, key, value)
     (isnothing(box) || isnothing(box.frames) || isnothing(value)) && return nothing
     _all_elements(x -> 1 <= x <= box.frames, value) || push!(problems, prefix *
         "$key must lie within [1, $(box.frames)]: frames count from 1 at the first image, " *
-        "not as the camera numbers them (that is source_frames)")
+        "not as the camera numbers them (that is source_frames). Leave out positions " *
+        "before the first image or after the last")
     nothing
 end
 

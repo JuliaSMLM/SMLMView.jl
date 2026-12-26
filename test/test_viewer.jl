@@ -30,6 +30,13 @@ using SMLMView: Bonito, WGLMakie
             @test configured(taken) == "http://localhost:$taken/browser-display"
             close(Bonito.GLOBAL_SERVER[])
 
+            # whatever proxy the environment names
+            withenv("JULIA_WEBIO_BASEURL" => "http://localhost:1",
+                    "VSCODE_PROXY_URI" => "https://proxy.invalid/{{port}}") do
+                @test configured(taken) == "http://localhost:$taken/browser-display"
+            end
+            close(Bonito.GLOBAL_SERVER[])
+
             # taken by another session: the page is where this session's server went
             other = Bonito.Server("127.0.0.1", port)
             try

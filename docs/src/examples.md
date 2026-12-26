@@ -54,7 +54,7 @@ ch2 = rand(256, 256)
 ch3 = rand(256, 256)
 
 # Three channels are red, green and blue by default. A preset for two channels: magenta and
-# green, which overlap in white
+# green, which overlap in white at full signal
 smlmview((ch1, ch2); colors=CHANNEL_COLOR_PRESETS[:mgc])
 
 # Or define custom colors, in any form Makie takes as a color
