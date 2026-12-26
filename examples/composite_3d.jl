@@ -15,7 +15,7 @@ function make_test_channels_3d(; nrows=128, ncols=128, nz=20)
     ch2 = zeros(Float64, nrows, ncols, nz)
     ch3 = zeros(Float64, nrows, ncols, nz)
 
-    # Channel 1: Moving spot (Cyan) - moves diagonally across z
+    # Channel 1: Moving spot (Red) - moves diagonally across z
     for z in 1:nz
         r0 = nrows÷4 + z * 2
         c0 = ncols÷4 + z * 2
@@ -28,7 +28,7 @@ function make_test_channels_3d(; nrows=128, ncols=128, nz=20)
         end
     end
 
-    # Channel 2: Static spot (Magenta) - stays in same position
+    # Channel 2: Static spot (Green) - stays in same position
     r0, c0 = 3*nrows÷4, 3*ncols÷4
     sigma = 8.0
     for z in 1:nz
@@ -40,7 +40,7 @@ function make_test_channels_3d(; nrows=128, ncols=128, nz=20)
         end
     end
 
-    # Channel 3: Appears in middle z slices only (Yellow)
+    # Channel 3: Appears in middle z slices only (Blue)
     for z in nz÷3:2*nz÷3
         r0, c0 = nrows÷2, ncols÷2
         sigma = 12.0
@@ -65,10 +65,10 @@ println("Channel sizes: $(size(ch1)), $(size(ch2)), $(size(ch3))")
 v = smlmview((ch1, ch2, ch3); title="3-Channel Composite (3D)")
 println("Viewer launched!")
 
-println("\nColors: Cyan (ch1) + Magenta (ch2) + Yellow (ch3)")
-println("Note: Channel 1 (cyan) moves diagonally across z")
-println("      Channel 2 (magenta) is static")
-println("      Channel 3 (yellow) appears only in middle z slices")
+println("\nColors: Red (ch1) + Green (ch2) + Blue (ch3)")
+println("Note: Channel 1 (red) moves diagonally across z")
+println("      Channel 2 (green) is static")
+println("      Channel 3 (blue) appears only in middle z slices")
 
 println("\nKeyboard shortcuts:")
 println("  1/2/3: Toggle channel visibility")

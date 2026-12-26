@@ -205,14 +205,14 @@ function _pass_through!(out, dict, specs, known)
     out
 end
 
-# Position and frame rules. The box is B = [0, X] x [0, Y] x [0.5, T + 0.5], the axis
-# limits the builder sets, with X = nx*pixel_size, Y = ny*pixel_size and T the number of
-# frames. Every position must lie in B grown by its own size (x in [-X, 2X], y in
-# [-Y, 2Y], z in [0.5 - T, 2T + 0.5]); every fine frame in [1 - kT, 2kT] with
-# kT = sub_steps*T <= FRAME_LIMIT. Values are checked after conversion, inclusive, with
-# the position bounds converted to Float32 like the values, so a position exactly on a
-# bound is accepted. `box` is nothing, or (; X, Y, T, frames) with frames nothing when
-# sub_steps*T is out of bounds (reported once, in _check_scene!).
+# Position rules. The box is B = [0, X] x [0, Y] x [0.5, T + 0.5], the axis limits the
+# builder sets, with X = nx*pixel_size, Y = ny*pixel_size and T the number of frames;
+# sub_steps*T is at most FRAME_LIMIT. Every x and y, and the z of the voxels, must lie in B
+# grown by its own size (x in [-X, 2X], y in [-Y, 2Y], z in [0.5 - T, 2T + 0.5]). Values are
+# checked after conversion, inclusive, with the bounds converted to Float32 like the values,
+# so a position exactly on a bound is accepted. The frames and z of tracks, dimers and links
+# have no bounds: tracks may go on before and after the movie, and trackview draws the part
+# in it (`_movie_part`). `box` is nothing, or (; X, Y, T).
 const FRAME_LIMIT = 10^6
 
 function _position_bounds(box, axis)
@@ -226,15 +226,9 @@ function _check_positions!(problems, box, prefix, key, value, axis)
     low, high = _position_bounds(box, axis)
     low32, high32 = Float32(low), Float32(high)
     _all_elements(x -> low32 <= x <= high32, value) || push!(problems, prefix *
-        "$key must lie within [$low, $high] (the box grown by its own size)")
-    nothing
-end
-
-function _check_frames!(problems, box, prefix, key, value)
-    (isnothing(box) || isnothing(box.frames) || isnothing(value)) && return nothing
-    low, high = 1 - box.frames, 2 * box.frames
-    _all_elements(x -> low <= x <= high, value) || push!(problems, prefix *
-        "$key must lie within [$low, $high] (the fine frames grown by their own size)")
+        "$key must lie within [$low, $high] (the box grown by its own size)" * (axis == 3 ?
+        "" : ". It is measured from the corner of the images given: for a crop, subtract " *
+        "the crop's corner"))
     nothing
 end
 
@@ -280,11 +274,9 @@ function _check_track_set!(problems, track_scene, prefix; passthrough=true, box=
     ids = get(out, "track_ids", nothing)
     isnothing(ids) || allunique(ids) ||
         push!(problems, prefix * "track_ids must be unique within a set")
-    for (axis, key) in enumerate(("track_x", "track_y", "track_z"))
+    for (axis, key) in enumerate(("track_x", "track_y"))
         _check_positions!(problems, box, prefix, key, get(out, key, nothing), axis)
     end
-    _check_frames!(problems, box, prefix, "track_fine_frames",
-        get(out, "track_fine_frames", nothing))
     _check_dimers!(problems, out, track_scene, prefix, box)
     passthrough &&
         _pass_through!(out, track_scene, vcat(TRACK_SPECS, DIMER_SPECS), ())
@@ -299,11 +291,9 @@ function _check_dimers!(problems, out, track_scene, prefix, box)
     for spec in DIMER_SPECS
         _read!(problems, out, track_scene, spec, prefix)
     end
-    for (axis, key) in enumerate(("dimer_x", "dimer_y", "dimer_z"))
+    for (axis, key) in enumerate(("dimer_x", "dimer_y"))
         _check_positions!(problems, box, prefix, key, get(out, key, nothing), axis)
     end
-    _check_frames!(problems, box, prefix, "dimer_fine_frames",
-        get(out, "dimer_fine_frames", nothing))
     arrays = [get(out, key, nothing) for key in
               ("dimer_x", "dimer_y", "dimer_z", "dimer_fine_frames", "dimer_labels")]
     any(isnothing, arrays) && return nothing
@@ -359,18 +349,16 @@ function _check_scene!(problems, scene)
     end
     box = nothing
     if !isnothing(nx) && !isnothing(ny) && !isnothing(pixel_size) && !isnothing(n_frames)
-        frames = try
+        try
             total = Base.checked_mul(get(out, "sub_steps", 1), n_frames)
             total <= FRAME_LIMIT || push!(problems,
                 "sub_steps * length(source_frames) = $total must be at most $FRAME_LIMIT")
-            total <= FRAME_LIMIT ? total : nothing
         catch error
             error isa OverflowError || rethrow()
             push!(problems, "sub_steps * length(source_frames) overflows (at most " *
                             "$FRAME_LIMIT)")
-            nothing
         end
-        box = (; X=nx * pixel_size, Y=ny * pixel_size, T=n_frames, frames)
+        box = (; X=nx * pixel_size, Y=ny * pixel_size, T=n_frames)
     end
     raw_xyz = get(out, "raw_xyz", nothing)
     if !isnothing(raw_xyz)
@@ -428,8 +416,7 @@ function _check_scene!(problems, scene)
             for spec in LINK_SPECS
                 _read!(problems, canonical, links, spec, "links: ")
             end
-            for (axis, (first_key, second_key)) in enumerate((("x0", "x1"), ("y0", "y1"),
-                                                              ("z0", "z1")))
+            for (axis, (first_key, second_key)) in enumerate((("x0", "x1"), ("y0", "y1")))
                 for key in (first_key, second_key)
                     _check_positions!(problems, box, "links: ", key,
                         get(canonical, key, nothing), axis)
@@ -517,8 +504,8 @@ Every key the viewer reads is converted to its canonical type (for example `Int`
 `Float32`, `Vector{Vector{Float32}}`, `Matrix{Float32}`, `String`) and checked for
 finite values, range and alignment: `pixel_size` in [1e-4, 1e3] μm, intensities,
 colours, link weights and quantiles in [0, 1], unique `track_ids` per set, track
-arrays of equal lengths, every position in the scene's box grown by its own size,
-`sub_steps * length(source_frames) <= 10^6` with every fine frame in `[1 - kT, 2kT]`,
+arrays of equal lengths, every x and y in the scene's box grown by its own size,
+`sub_steps * length(source_frames) <= 10^6` (tracks may go on before and after the movie),
 matched and unique track colours when `trajectory_color_matches` is present, and the
 optional parts present (`ground_truth_tracks`,
 `trajectory_color_matches`, `links`, `dimer_*`). Ranges and finiteness apply after

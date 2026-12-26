@@ -118,10 +118,16 @@ to the scene:
   `X = nx*pixel_size`, `Y = ny*pixel_size` and `T = length(source_frames)`. Every position
   must lie in the box grown by its own size: x in `[-X, 2X]`, y in `[-Y, 2Y]`, z in
   `[0.5 - T, 2T + 0.5]`; the bounds are converted to Float32 like the values, so a position
-  exactly on a bound is accepted. This covers `track_x/y/z` and `dimer_x/y/z` in both track sets, the
-  link ends `x0` to `z1`, and the three columns of `raw_xyz`.
-- **Frames (rule F).** `sub_steps * T` is at most 10^6, and every `track_fine_frames` and
-  `dimer_fine_frames` value (both sets) lies in `[1 - kT, 2kT]` with `k = sub_steps`.
+  exactly on a bound is accepted. This covers x and y of tracks and dimers in both track sets and
+  of the link ends, and the three columns of `raw_xyz`. The z of tracks, dimers and links is free
+  (rule F).
+- **Frames (rule F).** `sub_steps * T` is at most 10^6. Track, dimer and link frames count from 1
+  at the first image given, and may go on before and after the movie, as when it is a part of a
+  longer one: `trackview` draws the part in the movie and says in a warning how many track
+  positions are not in it. The camera's own numbers go in `source_frames`. If the tracks carry them
+  too, give the number of the first image: `trackview(scene; first_frame=51)` for camera frames 51
+  to 150. `trackview` suggests this when positions lie outside the movie, and when no track is
+  there before movie frame `first(source_frames)`.
 - **Colors (rule C).** With `trajectory_color_matches` present, a matched found track has
   exactly the `track_colors` row of its truth track, and the found `track_colors` rows are
   unique. (The control self-test checks the same two things.)
@@ -213,8 +219,10 @@ step, `track_fine_frames` holds it and `z = (step - 0.5)/k + 0.5`).
   `y_tracker in [0, pixel_size]`). Check your simulator's or tracker's image orientation
   against a track's `y` before trusting the overlay: a single transposition makes the
   tracks miss the blobs.
-- **Positions outside the field.** Positions must lie in the box grown by its own size;
-  validation rejects anything farther. With the frame inspector (the default) segments are
+- **Positions outside the image.** x and y are measured from the corner of the images given. When
+  the movie is a crop of the camera chip, subtract the crop's corner from the positions.
+  `trackview` warns when track positions lie outside the image, and validation rejects those
+  farther out than the image's own size. With the frame inspector (the default) segments are
   clipped to the box the 3D view shows; without the inspector nothing is clipped, so
   a position outside the box is drawn outside it. Drop such positions in the exporter.
 - **Conventions are not checked.** `validate_scene` checks types, ranges, shapes, alignment,

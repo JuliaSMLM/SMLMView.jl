@@ -31,8 +31,8 @@ const Colorant = WGLMakie.Makie.Colorant
 """
     DEFAULT_CHANNEL_COLORS
 
-Default channel colors for multi-channel composite viewing (Cyan, Magenta, Yellow).
-CMY additive blending: C+M=Blue, C+Y=Green, M+Y=Red, C+M+Y=White.
+The `:cmy` preset: cyan, magenta and yellow. The first two are the default colors of two
+channels; three channels are red, green and blue by default (see [`CHANNEL_COLOR_PRESETS`](@ref)).
 """
 const DEFAULT_CHANNEL_COLORS = (
     RGB{Float64}(0.0, 1.0, 1.0),  # Cyan
@@ -44,10 +44,18 @@ const DEFAULT_CHANNEL_COLORS = (
     CHANNEL_COLOR_PRESETS
 
 Named color presets for multi-channel composite viewing.
-Available presets: `:cmy` (default), `:rgb`, `:mgc` (Magenta-Green-Cyan).
+Available presets: `:cmy` (cyan, magenta, yellow), `:rgb` (red, green, blue; the default for
+three channels) and `:mgc` (magenta, green, cyan). Only `:rgb` gives every combination of
+three channels its own color: the channels add as light, so with `:cmy` any two channels at full
+signal are white, like all three; with `:mgc` the second channel does not show where the third
+is at full signal.
 """
 const CHANNEL_COLOR_PRESETS = Dict{Symbol, NTuple{3, RGB{Float64}}}(
     :cmy => (RGB{Float64}(0.0, 1.0, 1.0), RGB{Float64}(1.0, 0.0, 1.0), RGB{Float64}(1.0, 1.0, 0.0)),
     :rgb => (RGB{Float64}(1.0, 0.0, 0.0), RGB{Float64}(0.0, 1.0, 0.0), RGB{Float64}(0.0, 0.0, 1.0)),
     :mgc => (RGB{Float64}(1.0, 0.0, 1.0), RGB{Float64}(0.0, 1.0, 0.0), RGB{Float64}(0.0, 1.0, 1.0)),
 )
+
+# The colors of `n_channels` (2 or 3) channels when the caller gives none.
+default_channel_colors(n_channels) =
+    n_channels == 3 ? CHANNEL_COLOR_PRESETS[:rgb] : DEFAULT_CHANNEL_COLORS[1:n_channels]

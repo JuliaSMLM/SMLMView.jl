@@ -557,9 +557,7 @@ const VIEW0 = build(example())
         @test occursin("ground_truth_tracks: track_x", problems(scene))
         scene = example(; dimers=true)
         scene["dimer_y"][1][1] = 3 * Float32(Y)
-        scene["dimer_z"][1][1] = -50f0
-        message = problems(scene)
-        @test occursin("dimer_y", message) && occursin("dimer_z", message)
+        @test occursin("dimer_y", problems(scene))
         scene = example(); scene["raw_xyz"][1, 1] = Float32(3X)
         @test occursin("raw_xyz", problems(scene))
         scene = example(); scene["raw_xyz"][1, 3] = -50f0
@@ -646,22 +644,118 @@ const VIEW0 = build(example())
     end
 
     @testset "frame bounds" begin
-        # T = 10: sub_steps * T <= 10^6, fine frames in [1 - kT, 2kT]
+        # T = 10: sub_steps * T <= 10^6; the frames of tracks and dimers have no bounds
         scene = example(); scene["sub_steps"] = 10^5
         @test TrackViewer.validate_scene(scene) isa Dict
         scene["sub_steps"] = 10^5 + 1
         @test occursin("sub_steps", problems(scene))
         scene["sub_steps"] = typemax(Int)
         @test occursin("sub_steps", problems(scene))     # the product overflows
-        scene = example(); scene["track_fine_frames"][1][1] = typemin(Int)
-        @test occursin("track_fine_frames", problems(scene))
-        scene = example(; dimers=true); scene["dimer_fine_frames"][1][1] = typemin(Int)
-        @test occursin("dimer_fine_frames", problems(scene))
-        scene = example()
-        for (frame, ok) in ((-9, true), (20, true), (-10, false), (21, false))
-            scene["track_fine_frames"][1][1] = frame
-            @test (problems(scene) == "") == ok
+        scene = example(; dimers=true)
+        scene["track_fine_frames"][1][1] = typemin(Int)
+        scene["dimer_fine_frames"][1][1] = typemax(Int)
+        scene["track_z"][1][1] = 1f30
+        @test problems(scene) == ""
+    end
+
+    # The rings of the found tracks, frame by frame; and a scene with every frame number of its
+    # tracks, dimers and links raised by `shift`.
+    rings(view) = map(1:10) do frame
+        view.controls.inspector.set_frame(frame)
+        copy(view.controls.inspector.marks[].rings)
+    end
+    function numbered(scene, shift)
+        scene = deepcopy(scene)
+        raise(paths) = [path .+ eltype(path)(shift) for path in paths]
+        for set in (scene, scene["ground_truth_tracks"]), key in ("track_fine_frames", "track_z")
+            set[key] = raise(set[key])
         end
+        for key in ("dimer_fine_frames", "dimer_z")
+            scene[key] = raise(scene[key])
+        end
+        for key in ("z0", "z1")
+            scene["links"][key] = scene["links"][key] .+ Float32(shift)
+        end
+        scene
+    end
+    warn = Base.CoreLogging.Warn
+
+    @testset "tracks that go on before and after the movie" begin
+        # The first track gets 90 positions after the last image and 5 before the first.
+        scene = example(; dimers=true)
+        plain = @test_logs min_level=warn build(scene)
+        long = deepcopy(scene)
+        for (key, before, after) in (("track_x", fill(0.3f0, 5), fill(1.2f0, 90)),
+                ("track_y", fill(0.9f0, 5), fill(0.9f0, 90)),
+                ("track_z", Float32.(-4:0), Float32.(11:100)),
+                ("track_fine_frames", collect(-4:0), collect(11:100)))
+            long[key][1] = vcat(before, long[key][1], after)
+        end
+        view = @test_logs((:warn, r"^95 of 131 track positions lie before or after the 10 im" *
+            r"ages of the movie and are not drawn; .*trackview\(scene; first_frame=51\)\.$"),
+            min_level=warn, build(long))
+        @test view.health.passed
+        @test rings(view) == rings(plain)
+        @test view.controls.summary_text == plain.controls.summary_text
+        @test length(long["track_x"][1]) == 105                 # the caller's scene is as it was
+
+        # Everything after the movie: nothing is drawn, and nothing is counted as found.
+        view = @test_logs((:warn, r"^36 of 36 track positions"), min_level=warn,
+            build(numbered(scene, 1000)))
+        @test view.health.passed
+        @test all(isempty, rings(view))
+        @test occursin("found 0 tracks; there are 0 true tracks", view.controls.summary_text)
+    end
+
+    @testset "tracks numbered as the camera numbers its frames" begin
+        scene = example(; dimers=true)
+        scene["source_frames"] = collect(6:15)
+        plain = @test_logs min_level=warn build(scene)
+        camera = numbered(scene, 5)
+        @test_logs((:warn, r"^\d+ of 36 track positions .*trackview\(scene; first_frame=6\)\.$"),
+            min_level=warn, build(camera))
+        # The call it names gives the picture of the right scene, without a warning.
+        view = @test_logs min_level=warn build(camera; first_frame=6)
+        @test view.health.passed
+        @test rings(view) == rings(plain)
+        part(scene, first_frame) = TrackViewer._movie_part(
+            TrackViewer.validate_scene(scene), first_frame).scene
+        @test isequal(part(camera, 6), part(scene, 1))      # dimers, links and truth too
+
+        # with model steps between the frames
+        fine = deepcopy(scene); fine["sub_steps"] = 2
+        for set in (fine, fine["ground_truth_tracks"])
+            set["track_fine_frames"] = [2 .* path .- 1 for path in set["track_fine_frames"]]
+        end
+        shifted = deepcopy(fine)
+        for set in (shifted, shifted["ground_truth_tracks"])
+            set["track_fine_frames"] = [path .+ 10 for path in set["track_fine_frames"]]
+            set["track_z"] = [path .+ 5f0 for path in set["track_z"]]
+        end
+        @test part(shifted, 6)["track_fine_frames"] == part(fine, 1)["track_fine_frames"]
+        @test part(shifted, 6)["track_z"] == part(fine, 1)["track_z"]
+
+        # numbers that all fit inside the movie: no track is there before the first of them
+        scene = example()
+        scene["source_frames"] = collect(3:12)
+        @test_logs min_level=warn build(scene)
+        for set in (scene, scene["ground_truth_tracks"])
+            set["track_fine_frames"] = [max.(path, 3) for path in set["track_fine_frames"]]
+        end
+        @test_logs((:warn, r"^No track position lies in the first 2 images; .*first_frame=3\)"),
+            min_level=warn, build(scene))
+    end
+
+    @testset "positions outside the image are counted in a warning" begin
+        @test_logs min_level=Base.CoreLogging.Warn build(example())
+        # the coordinates of the whole chip over a movie cropped 10 pixels in: x is 1 um too large
+        scene = example()
+        scene["track_x"] = [path .+ 1f0 for path in scene["track_x"]]
+        total = sum(length, scene["track_x"])
+        outside = count(>(1.6f0), reduce(vcat, scene["track_x"]))
+        @test 0 < outside
+        @test_logs((:warn, Regex("^$outside of $total track positions lie outside the image")),
+            min_level=Base.CoreLogging.Warn, build(scene))
     end
 
     @testset "colour rules" begin

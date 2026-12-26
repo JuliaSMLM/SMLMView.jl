@@ -1,5 +1,6 @@
 using Test
 using SMLMView
+using SMLMView: Bonito, WGLMakie
 
 # Note: These tests use show=false to avoid display issues in CI/headless environments
 # WGLMakie figure creation still works, we just don't try to display
@@ -9,6 +10,49 @@ using SMLMView
         # Should not error on repeated calls
         configure_display!()
         configure_display!()  # Second call should be no-op
+    end
+
+    @testset "the page's address names the port the server has" begin
+        running = Bonito.GLOBAL_SERVER[]
+        isnothing(running) || close(running)
+        port = 20000 + mod(getpid(), 10000)     # two test runs on one computer do not meet
+        address() = Bonito.HTTPServer.online_url(Bonito.get_server(), "/browser-display")
+        function configured(port)
+            SMLMView._bonito_configured[] = false
+            configure_display!(; port)
+            address()
+        end
+        try
+            # a free port: the page is at that port of localhost
+            other = Bonito.Server("127.0.0.1", port)
+            taken = other.port
+            close(other)
+            @test configured(taken) == "http://localhost:$taken/browser-display"
+            close(Bonito.GLOBAL_SERVER[])
+
+            # whatever proxy the environment names
+            withenv("JULIA_WEBIO_BASEURL" => "http://localhost:1",
+                    "VSCODE_PROXY_URI" => "https://proxy.invalid/{{port}}") do
+                @test configured(taken) == "http://localhost:$taken/browser-display"
+            end
+            close(Bonito.GLOBAL_SERVER[])
+
+            # taken by another session: the page is where this session's server went
+            other = Bonito.Server("127.0.0.1", port)
+            try
+                url = configured(other.port)
+                @test Bonito.get_server().port != other.port
+                @test url == "http://localhost:$(Bonito.get_server().port)/browser-display"
+                @test Bonito.HTTPServer.relative_url(Bonito.get_server(), "/a") ==
+                    "http://localhost:$(Bonito.get_server().port)/a"
+            finally
+                close(other)
+            end
+        finally
+            isnothing(Bonito.GLOBAL_SERVER[]) || close(Bonito.GLOBAL_SERVER[])
+            SMLMView._bonito_configured[] = false
+            configure_display!()
+        end
     end
 
     @testset "smlmview 2D" begin

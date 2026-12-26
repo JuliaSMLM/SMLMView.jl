@@ -166,11 +166,11 @@ end
 # lie on true molecules (in at least half of their positions) all the same.
 function _summary_text(scene, track_sets, names, n_frames, partners, under)
     found = track_sets[:found]
-    n_found = length(found["track_x"])
+    n_found = count(!isempty, found["track_x"])          # those with a position in the movie
     haskey(track_sets, :ground_truth) ||
         return "$(_plural(n_found, "track")) found in $(_plural(n_frames, "frame"))" *
             (haskey(found, "display_name") ? "  (found by: $(names.full[:found]))" : "")
-    n_other = length(track_sets[:ground_truth]["track_x"])
+    n_other = count(!isempty, track_sets[:ground_truth]["track_x"])
     # Only the scene knows how near its pairs had to be.
     within = haskey(scene, "trajectory_color_match_gate") ?
         " (within $(_short(scene["trajectory_color_match_gate"])) μm)" : ""
@@ -181,7 +181,8 @@ function _summary_text(scene, track_sets, names, n_frames, partners, under)
             "of matching tracks between them$within.")
         return text
     end
-    unpaired = findall(==(0), partners[:found])
+    unpaired = [track for (track, partner) in enumerate(partners[:found])
+                if partner == 0 && !isempty(found["track_x"][track])]
     text = "The tracker found $(_plural(n_found, "track")); there are " *
         "$(_plural(n_other, "true track")).  $(n_found - length(unpaired)) of them pair " *
         "up$within."

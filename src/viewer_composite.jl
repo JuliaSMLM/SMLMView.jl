@@ -12,7 +12,8 @@ Launch an interactive viewer for multi-channel composite display.
   element and array types may differ (e.g. a `UInt16` camera frame and a `Float64` image).
 
 # Keyword Arguments
-- `colors`: Channel colors, default CMY (cyan, magenta, yellow). Any tuple of at least as many
+- `colors`: Channel colors, by default cyan and magenta for two channels, and red, green and
+  blue for three, where every combination has its own color. Any tuple of at least as many
   opaque colors as channels, in any form Makie takes as a color (e.g.
   `CHANNEL_COLOR_PRESETS[:rgb]`, `(RGBf(1,0,0), RGBf(0,1,0))` or `(:red, :green)`); the first
   `length(channels)` are used. A transparent color throws an `ArgumentError`.
@@ -72,8 +73,7 @@ function smlmview(channels::Tuple{Vararg{AbstractArray}};
     names === nothing || length(names) == C ||
         throw(ArgumentError("names: $(length(names)) given for $C channels"))
 
-    # Default colors: the first C of DEFAULT_CHANNEL_COLORS
-    actual_colors = colors === nothing ? ntuple(i -> DEFAULT_CHANNEL_COLORS[i], C) :
+    actual_colors = colors === nothing ? default_channel_colors(C) :
         ntuple(C) do i
             c = try
                 Makie.to_color(colors[i])
